@@ -135,6 +135,17 @@ section { padding: 88px 0; }
 .btn-ghost { padding-inline: 8px; color: var(--rm-ink); }
 .btn-ghost:hover { color: var(--rm-grape-dark); }
 .hero-note { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+.trust-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 56px; }
+.trust-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 18px 20px; border: 1px solid var(--rm-line); border-radius: var(--rm-radius-sm); background: var(--rm-paper); }
+.trust-card strong { font-family: var(--rm-font-display); font-size: 16px; font-weight: 700; color: var(--rm-ink); }
+.trust-card span { color: var(--rm-ink-2); font-size: 14px; line-height: 1.45; }
+.trust-card a { color: var(--rm-grape-dark); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.demo-box { margin-top: 40px; padding: 28px; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); background: var(--rm-paper); box-shadow: var(--rm-shadow); }
+.demo-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 18px; }
+.demo-head h3 { font-size: 22px; }
+.demo-head span { color: var(--rm-muted); font-size: 14px; font-weight: 500; }
+.demo-frame { overflow: hidden; border: 1px solid var(--rm-line); border-radius: var(--rm-radius-sm); background: var(--rm-bg); }
+.demo-video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: var(--rm-bg); }
 .hero-art { min-width: 0; position: relative; padding: 0 14px 22px 0; }
 .compose { position: relative; overflow: hidden; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); background: var(--rm-paper); box-shadow: var(--rm-shadow); }
 .compose-top { display: flex; align-items: center; justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--rm-line); font-size: 14px; font-weight: 600; }
@@ -217,8 +228,8 @@ footer { padding: 32px 0 48px; border-top: 1px solid var(--rm-line); color: var(
 footer p { color: var(--rm-muted); }
 @media (prefers-reduced-motion: no-preference) { .float { animation: float 6s ease-in-out infinite; } @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; } }
-@media (max-width: 900px) { .hero, .limit { grid-template-columns: minmax(0, 1fr); gap: 40px; } .steps, .cal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .hero-art { max-width: 650px; } }
-@media (max-width: 620px) { body { font-size: 16px; } .wrap { width: min(100% - 40px, 1120px); } .steps, .cal-grid, .ways, .privacy, .guide-links { grid-template-columns: minmax(0, 1fr); } section { padding: 64px 0; } .hero { gap: 34px; padding: 34px 0 56px; } .hero-art { padding-right: 0; } .repeat { margin-inline: 12px; padding: 12px; } .compose-top, .field { padding-inline: 14px; } .compose-body { padding-inline: 14px; } .closing { margin-bottom: 64px; padding: 48px 24px; border-radius: 22px; } }
+@media (max-width: 900px) { .hero, .limit { grid-template-columns: minmax(0, 1fr); gap: 40px; } .steps, .cal-grid, .trust-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } .hero-art { max-width: 650px; } }
+@media (max-width: 620px) { body { font-size: 16px; } .wrap { width: min(100% - 40px, 1120px); } .steps, .cal-grid, .ways, .privacy, .guide-links, .trust-strip { grid-template-columns: minmax(0, 1fr); } section { padding: 64px 0; } .hero { gap: 34px; padding: 34px 0 56px; } .hero-art { padding-right: 0; } .demo-box { padding: 20px; } .repeat { margin-inline: 12px; padding: 12px; } .compose-top, .field { padding-inline: 14px; } .compose-body { padding-inline: 14px; } .closing { margin-bottom: 64px; padding: 48px 24px; border-radius: 22px; } }
 `;
 
 export default function HomePage() {
@@ -278,6 +289,7 @@ export default function HomePage() {
               <div className="hero-note">
                 <span className="pill">Free with no paid plans</span>
                 <span className="pill">Never reads your inbox</span>
+                <span className="pill">Zero branding in your emails</span>
                 <span className="pill">Works in your browser</span>
               </div>
             </div>
@@ -324,13 +336,43 @@ export default function HomePage() {
                   </svg>
                   <div>
                     <strong>Repeats on the 1st of every month at 9:00</strong>
-                    <small>Next · Nov 1 · Dec 1 · Jan 1</small>
+                    <small>Next · Jan 1 · Feb 1 · Mar 1</small>
                   </div>
                 </div>
               </div>
               <div className="sent-toast" aria-hidden="true">
                 <b>✓ Sent</b> Rent reminder · 9:00
               </div>
+            </div>
+          </div>
+          <div className="trust-strip">
+            <div className="trust-card">
+              <strong>Google-verified send-only access</strong>
+              <span>
+                Approved by Google for <code>gmail.send</code> only. RecurMail
+                cannot read your inbox, drafts, or contacts.
+              </span>
+            </div>
+            <div className="trust-card">
+              <strong>Open source (GNU AGPL-3.0)</strong>
+              <span>
+                Inspect how tokens are encrypted and schedules run in the public{" "}
+                <a
+                  href="https://github.com/hassaans/recurmail"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  GitHub repository
+                </a>
+                .
+              </span>
+            </div>
+            <div className="trust-card">
+              <strong>Zero branding in your emails</strong>
+              <span>
+                Messages leave straight from your Gmail Sent folder with no
+                &ldquo;Sent with&rdquo; footer or watermark.
+              </span>
             </div>
           </div>
         </div>
@@ -368,6 +410,32 @@ export default function HomePage() {
                 </div>
               </li>
             </ol>
+            <div id="demo" className="demo-box">
+              <div className="demo-head">
+                <h3>Watch a 47-second walkthrough</h3>
+                <span>No sign-up required to preview · Captioned</span>
+              </div>
+              <div className="demo-frame">
+                <video
+                  className="demo-video"
+                  controls
+                  playsInline
+                  preload="metadata"
+                  poster="/opengraph-image"
+                  aria-label="47-second walkthrough showing how to schedule a recurring Gmail email in RecurMail"
+                >
+                  <source src="/demo/recurmail-demo.mp4" type="video/mp4" />
+                  <track
+                    kind="captions"
+                    src="/demo/recurmail-demo.vtt"
+                    srcLang="en"
+                    label="English captions"
+                    default
+                  />
+                  Your browser does not support embedded video.
+                </video>
+              </div>
+            </div>
           </div>
         </section>
 

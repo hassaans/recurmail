@@ -32,6 +32,14 @@ export function SiteFooter({ variant }: SiteFooterProps) {
           {" · "}
           <a href="/terms">Terms</a>
           {" · "}
+          <a
+            href="https://github.com/hassaans/recurmail"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+          {" · "}
           <a href="mailto:support@recurmail.com">Support</a>
         </nav>
       </div>
