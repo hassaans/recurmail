@@ -87,6 +87,33 @@ function Acquisition({ summary }: { summary: AnalyticsSummary }) {
           </tbody>
         </table>
       )}
+      <h4>Retention by source</h4>
+      {summary.source_retention.length === 0 ? (
+        <p>No sign-ups recorded in this window.</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Source</th>
+              <th scope="col">Sign-ups</th>
+              <th scope="col">Connected Gmail</th>
+              <th scope="col">Active schedules</th>
+              <th scope="col">Kept sending 30d</th>
+            </tr>
+          </thead>
+          <tbody>
+            {summary.source_retention.map((row) => (
+              <tr key={row.source}>
+                <th scope="row">{row.source}</th>
+                <td>{row.signups}</td>
+                <td>{row.gmail_connected}</td>
+                <td>{row.active_schedules}</td>
+                <td>{row.kept_sending_30_days}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       <h4>Top landing pages</h4>
       {summary.landing_paths.length === 0 ? (
         <p>None yet.</p>
@@ -133,7 +160,7 @@ export default async function AdminPage() {
   });
   const metrics = await loadAdminMetrics(request);
   if (!metrics) notFound();
-  const acquisition = await loadAcquisition([7, 30]);
+  const acquisition = await loadAcquisition([7, 30, 90]);
 
   return (
     <main>
