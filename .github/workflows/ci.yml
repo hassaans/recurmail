@@ -1,10 +1,16 @@
 name: CI
 
+# Runs on TeamMesh self-hosted Linux and macOS runners (managed by TeamMesh.app).
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -12,7 +18,10 @@ permissions:
 jobs:
   quality:
     name: Typecheck, lint, unit and browser tests
-    runs-on: ubuntu-latest
+    # Runs on TeamMesh self-hosted macOS runner so Playwright Chromium runs
+    # natively without needing root/sudo apt-get dependencies inside Linux Docker.
+    runs-on: [self-hosted, macos, teammesh-macos]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -21,8 +30,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --store-dir "$HOME/Library/Caches/pnpm-store"
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test
@@ -57,12 +65,30 @@ jobs:
             echo "Could not scan prerendered HTML."
             exit "$scan_status"
           fi
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm e2e
+      - run: pnpm exec playwright install chromium
+      - name: Run browser end-to-end tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r web_port fake_port < <(node -e '
+            const net = require("node:net");
+            function freePort() {
+              return new Promise((resolve, reject) => {
+                const s = net.createServer();
+                s.listen(0, "127.0.0.1", () => {
+                  const { port } = s.address();
+                  s.close((err) => (err ? reject(err) : resolve(port)));
+                });
+                s.on("error", reject);
+              });
+            }
+            Promise.all([freePort(), freePort()]).then(([a, b]) => console.log(a, b));
+          ')
+          RECURMAIL_E2E_WEB_PORT="$web_port" RECURMAIL_E2E_FAKE_PORT="$fake_port" pnpm e2e
 
   database-tests:
     name: Database tests
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, teammesh-linux]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -70,6 +96,8 @@ jobs:
         uses: supabase/setup-cli@v1
         with:
           version: 2.120.0
+      - name: Clean any leftover Supabase containers
+        run: supabase stop --no-backup || true
       - name: Start Supabase database and API
         run: supabase start -x gotrue,realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
       - name: Verify local secret key works in apikey header only
@@ -118,9 +146,14 @@ jobs:
           deno-version: v2.9.6
       - name: Run sender Edge Function tests
         run: deno test --no-check --node-modules-dir=none --lock=supabase/functions/deno.lock --allow-env --allow-read --allow-net --allow-run --import-map=supabase/functions/import_map.json supabase/functions/send-due
+      - name: Stop Supabase database and API
+        if: always()
+        run: supabase stop --no-backup || true
+
   secret-scan:
     name: Gitleaks
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, teammesh-linux]
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -129,3 +162,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: false
+      - name: Check workflows
+        run: |
+          if ! command -v actionlint >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/bin"
+            bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7 "$RUNNER_TEMP/bin"
+            export PATH="$RUNNER_TEMP/bin:$PATH"
+          fi
+          actionlint

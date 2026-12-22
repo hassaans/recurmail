@@ -2,7 +2,8 @@ name: Safari Reader
 
 # iOS Safari can open pages in Reader automatically. The homepage is a product
 # page, not an article, so Reader must not be available on it. This runs
-# Safari's own Reader detection against a production build.
+# Safari's own Reader detection against a production build on TeamMesh
+# self-hosted macOS runners (managed by TeamMesh.app).
 
 on:
   pull_request:
@@ -16,13 +17,17 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   reader:
     name: Homepage is not offered in Safari Reader
-    runs-on: macos-latest
+    runs-on: [self-hosted, macos, teammesh-macos]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -32,30 +37,62 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --store-dir "$HOME/Library/Caches/pnpm-store"
       - name: Build the web app
         run: pnpm --filter @recurmail/web build
       - name: Start the web app
         run: |
-          (cd apps/web && nohup pnpm exec next start -p 3000 > /tmp/next.log 2>&1 &)
-          for i in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:3000/ && exit 0; sleep 1; done
-          cat /tmp/next.log; exit 1
+          set -euo pipefail
+          port=$(node -e '
+            const net = require("node:net");
+            const s = net.createServer();
+            s.listen(0, "127.0.0.1", () => {
+              const { port } = s.address();
+              s.close(() => console.log(port));
+            });
+          ')
+          echo "NEXT_PORT=$port" >> "$GITHUB_ENV"
+          (cd apps/web && nohup pnpm exec next start -H 127.0.0.1 -p "$port" > "$RUNNER_TEMP/next.log" 2>&1 & echo $! > "$RUNNER_TEMP/next.pid")
+          for i in $(seq 1 60); do curl -fsS -o /dev/null "http://127.0.0.1:${port}/" && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/next.log"; exit 1
       - name: Extract Safari's Reader detection script
         run: |
+          set -euo pipefail
           sw_vers -productVersion; defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
-          for f in /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_*; do
-            case "$f" in *.map|*.atlas|*.symbols) continue;; esac
-            if LC_ALL=C grep -qa "__InjectedScript_ReaderArticleFinder" "$f"; then echo "$f"; fi
-          done > reader-sources.txt
-          test -s reader-sources.txt
-          sudo python3 .github/safari-reader/extract.py reader-sources.txt "$RUNNER_TEMP/reader.js"
-          sudo chmod a+r "$RUNNER_TEMP/reader.js"
-      - run: sudo safaridriver --enable
+          python3 - <<'PY' > "$RUNNER_TEMP/reader-sources.txt"
+          import glob, mmap
+          needle = b"__InjectedScript_ReaderArticleFinder"
+          for path in sorted(glob.glob("/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_*")):
+              if path.endswith((".map", ".atlas", ".symbols")):
+                  continue
+              with open(path, "rb") as fp:
+                  mm = mmap.mmap(fp.fileno(), 0, access=mmap.ACCESS_READ)
+                  try:
+                      if mm.find(needle) != -1:
+                          print(path)
+                  finally:
+                      mm.close()
+          PY
+          test -s "$RUNNER_TEMP/reader-sources.txt"
+          python3 .github/safari-reader/extract.py "$RUNNER_TEMP/reader-sources.txt" "$RUNNER_TEMP/reader.js"
+      - name: Ensure safaridriver is enabled
+        run: |
+          if sudo -n true 2>/dev/null; then
+            sudo -n safaridriver --enable
+          else
+            echo "Non-interactive sudo is unavailable on this self-hosted macOS runner; assuming safaridriver is already enabled."
+          fi
       - run: python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install --quiet selenium==4.27.1
       - name: Check Reader availability
         # The guide is a real article and must stay readable: it proves the
         # detector works, so a broken extraction cannot pass the homepage.
         run: >
-          "$RUNNER_TEMP/venv/bin/python" .github/safari-reader/check.py "$RUNNER_TEMP/reader.js" http://127.0.0.1:3000
+          "$RUNNER_TEMP/venv/bin/python" .github/safari-reader/check.py "$RUNNER_TEMP/reader.js" "http://127.0.0.1:${NEXT_PORT}"
           /=no /guides/recurring-email-gmail=yes
+      - name: Stop the web app
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/next.pid" ]; then
+            pid=$(cat "$RUNNER_TEMP/next.pid")
+            kill "$pid" 2>/dev/null || true
+          fi
