@@ -1,7 +1,7 @@
 create extension if not exists pgtap with schema extensions;
 
 begin;
-select plan(74);
+select plan(75);
 
 -- Three users: A signed up 3 days ago from reddit, B signed up 100 days ago
 -- and is outside a 30 day window, E signed up yesterday on a direct visit
@@ -144,6 +144,9 @@ select is((select result->'sources' from analytics_summaries where label = '30')
 select is((select result->'sources' from analytics_summaries where label = 'all'),
   '[{"source": "reddit", "visitors": 2, "signups": 2}, {"source": "direct", "visitors": 2, "signups": 0}, {"source": "google", "visitors": 1, "signups": 0}, {"source": "hackernews", "visitors": 1, "signups": 0}]'::jsonb,
   'a sign-up from a browser never seen is left out of sources, so no source has more sign-ups than visitors');
+select is((select result->'source_retention' from analytics_summaries where label = '30'),
+  '[{"source": "reddit", "signups": 2, "gmail_connected": 0, "active_schedules": 0, "kept_sending_30_days": 0}]'::jsonb,
+  'source_retention attributes downstream conversion per first_source');
 
 -- summary: top lists
 select is((select result->'landing_paths' from analytics_summaries where label = '30'),

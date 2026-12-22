@@ -24,6 +24,14 @@ export const FUNNEL_STEPS = [
   "schedule_created",
 ] as const;
 
+export type SourceRetentionRow = {
+  source: string;
+  signups: number;
+  gmail_connected: number;
+  active_schedules: number;
+  kept_sending_30_days: number;
+};
+
 /** get_analytics_summary for one trailing window. */
 export type AnalyticsSummary = {
   days: number;
@@ -31,6 +39,7 @@ export type AnalyticsSummary = {
   signups: number;
   funnel: Record<(typeof FUNNEL_STEPS)[number], number>;
   sources: { source: string; visitors: number; signups: number }[];
+  source_retention: SourceRetentionRow[];
   landing_paths: { path: string; visitors: number }[];
   referrers: { host: string; visitors: number }[];
   events: { event: string; count: number }[];
@@ -75,6 +84,18 @@ export function validSummary(value: unknown, days: number): AnalyticsSummary {
       const source = label(row.source);
       return source
         ? { source, visitors: count(row.visitors), signups: count(row.signups) }
+        : null;
+    }),
+    source_retention: rows(summary.source_retention, (row) => {
+      const source = label(row.source);
+      return source
+        ? {
+            source,
+            signups: count(row.signups),
+            gmail_connected: count(row.gmail_connected),
+            active_schedules: count(row.active_schedules),
+            kept_sending_30_days: count(row.kept_sending_30_days),
+          }
         : null;
     }),
     landing_paths: rows(summary.landing_paths, (row) => {

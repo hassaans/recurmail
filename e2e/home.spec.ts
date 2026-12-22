@@ -42,6 +42,18 @@ test("visitor can load the RecurMail homepage with its SEO data", async ({
   await expect(
     page.getByText("Gmail is a trademark of Google LLC."),
   ).toBeVisible();
+  await expect(
+    page.getByText("Google-verified send-only access"),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator(".trust-strip")
+      .getByRole("link", { name: "GitHub repository" }),
+  ).toHaveAttribute("href", "https://github.com/hassaans/recurmail");
+  await expect(page.locator("#demo video source")).toHaveAttribute(
+    "src",
+    "/demo/recurmail-demo.mp4",
+  );
 });
 
 test("homepage nav keeps sign-in calls to action visible on desktop and mobile", async ({

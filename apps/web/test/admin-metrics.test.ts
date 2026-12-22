@@ -97,6 +97,15 @@ describe("owner acquisition summary", () => {
       schedule_created: 2,
     },
     sources: [{ source: "reddit", visitors: 25, signups: 3 }],
+    source_retention: [
+      {
+        source: "reddit",
+        signups: 3,
+        gmail_connected: 2,
+        active_schedules: 2,
+        kept_sending_30_days: 1,
+      },
+    ],
     landing_paths: [{ path: "/", visitors: 30 }],
     referrers: [{ host: "reddit.com", visitors: 25 }],
     events: [{ event: "page_view", count: 90 }],
@@ -147,6 +156,7 @@ describe("owner acquisition summary", () => {
         schedule_created: 0,
       },
       sources: [],
+      source_retention: [],
       landing_paths: [],
       referrers: [],
       events: [],
@@ -157,6 +167,9 @@ describe("owner acquisition summary", () => {
           visitors: "many",
           funnel: { page_view: 3 },
           sources: [{ source: "reddit", visitors: 2 }, { visitors: 1 }, null],
+          source_retention: [
+            { source: "reddit", signups: 2, gmail_connected: 1 },
+          ],
           landing_paths: "none",
         },
         7,
@@ -165,6 +178,15 @@ describe("owner acquisition summary", () => {
       visitors: 0,
       funnel: { page_view: 3, signup_started: 0 },
       sources: [{ source: "reddit", visitors: 2, signups: 0 }],
+      source_retention: [
+        {
+          source: "reddit",
+          signups: 2,
+          gmail_connected: 1,
+          active_schedules: 0,
+          kept_sending_30_days: 0,
+        },
+      ],
       landing_paths: [],
     });
   });
