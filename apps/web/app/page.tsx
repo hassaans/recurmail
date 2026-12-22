@@ -665,6 +665,51 @@ export default function HomePage() {
                   Gmail account.
                 </div>
               </a>
+              <a
+                className="guide-link"
+                href="/guides/free-boomerang-alternative-gmail"
+              >
+                <h3>Free Boomerang alternative for Gmail</h3>
+                <div className="p">
+                  Send repeating Gmail emails without paying for a monthly
+                  extension plan.
+                </div>
+              </a>
+              <a
+                className="guide-link"
+                href="/guides/recurring-email-gmail-iphone-android"
+              >
+                <h3>Recurring emails on iPhone &amp; Android</h3>
+                <div className="p">
+                  Set up repeating Gmail schedules right from Safari or mobile
+                  Chrome.
+                </div>
+              </a>
+              <a
+                className="guide-link"
+                href="/guides/monthly-rent-reminder-email-gmail"
+              >
+                <h3>Monthly rent reminder email templates</h3>
+                <div className="p">
+                  Copy-paste landlord and tenant reminders scheduled for the 1st
+                  of every month.
+                </div>
+              </a>
+              <a
+                className="guide-link"
+                href="/guides/monthly-invoice-follow-up-email-gmail"
+              >
+                <h3>Monthly invoice follow-up templates</h3>
+                <div className="p">
+                  Polite recurring billing reminders sent straight from your
+                  Gmail with zero branding.
+                </div>
+              </a>
+            </div>
+            <div className="p fine">
+              <a href="/guides">
+                Browse all 9 Gmail guides and templates &rarr;
+              </a>
             </div>
           </div>
         </section>

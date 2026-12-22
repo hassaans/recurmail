@@ -1,22 +1,29 @@
 import type { MetadataRoute } from "next";
-
-const siteUrl = "https://recurmail.com";
-const lastModified = new Date("2026-10-14");
+import {
+  ALL_GUIDE_SUMMARIES,
+  GUIDES_LAST_MODIFIED,
+  SITE_URL,
+} from "../lib/guides";
 
 export default function sitemap(): MetadataRoute.Sitemap {
   return [
-    { url: siteUrl, lastModified, changeFrequency: "monthly", priority: 1 },
     {
-      url: `${siteUrl}/guides/recurring-email-gmail`,
-      lastModified,
+      url: SITE_URL,
+      lastModified: GUIDES_LAST_MODIFIED,
       changeFrequency: "monthly",
-      priority: 0.7,
+      priority: 1,
     },
     {
-      url: `${siteUrl}/guides/gmail-recurring-email-extension-alternative`,
-      lastModified,
+      url: `${SITE_URL}/guides`,
+      lastModified: GUIDES_LAST_MODIFIED,
       changeFrequency: "monthly",
-      priority: 0.7,
+      priority: 0.8,
     },
+    ...ALL_GUIDE_SUMMARIES.map((guide) => ({
+      url: `${SITE_URL}/guides/${guide.slug}`,
+      lastModified: GUIDES_LAST_MODIFIED,
+      changeFrequency: "monthly" as const,
+      priority: 0.7,
+    })),
   ];
 }

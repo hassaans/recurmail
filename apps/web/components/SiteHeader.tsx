@@ -4,7 +4,7 @@ import styles from "./SiteHeader.module.css";
 
 type SiteHeaderProps =
   | { variant: "home" }
-  | { variant: "guide"; relatedGuide: "gmail" | "extension" }
+  | { variant: "guide"; relatedGuide: "gmail" | "extension" | "guides" }
   | { variant: "legal" };
 
 const guideLinks = {
@@ -13,6 +13,7 @@ const guideLinks = {
     label: "Extension alternative",
   },
   extension: { href: "/guides/recurring-email-gmail", label: "Gmail guide" },
+  guides: { href: "/guides", label: "All guides" },
 };
 
 function sectionLinks(props: SiteHeaderProps): HeaderLink[] {

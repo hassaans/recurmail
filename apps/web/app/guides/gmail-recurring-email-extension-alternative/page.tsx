@@ -1,14 +1,20 @@
 import type { Metadata } from "next";
+import { guideBaseStyles } from "../../../components/GuidePage";
+import styles from "../../../components/GuidePage.module.css";
 import { SiteFooter } from "../../../components/SiteFooter";
 import { SiteHeader } from "../../../components/SiteHeader";
+import {
+  buildGuideStructuredData,
+  getGuideSummariesBySlugs,
+  SITE_URL,
+} from "../../../lib/guides";
 
-const siteUrl = "https://recurmail.com";
-const pageUrl = `${siteUrl}/guides/gmail-recurring-email-extension-alternative`;
+const pageUrl = `${SITE_URL}/guides/gmail-recurring-email-extension-alternative`;
 const description =
   "Compare a free Gmail recurring email extension alternative with browser add-ons, and learn what to check before connecting an account.";
 
 export const metadata: Metadata = {
-  metadataBase: new URL(siteUrl),
+  metadataBase: new URL(SITE_URL),
   title: "Free Gmail Recurring Email Extension Alternative | RecurMail",
   description,
   alternates: { canonical: pageUrl },
@@ -20,7 +26,7 @@ export const metadata: Metadata = {
     url: pageUrl,
     images: [
       {
-        url: `${siteUrl}/opengraph-image`,
+        url: `${SITE_URL}/opengraph-image`,
         width: 1200,
         height: 630,
         alt: "RecurMail sends recurring email from Gmail",
@@ -31,67 +37,71 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "Free Gmail Recurring Email Extension Alternative | RecurMail",
     description,
-    images: [`${siteUrl}/opengraph-image`],
+    images: [`${SITE_URL}/opengraph-image`],
   },
 };
 
-const guideStyles = `
-:root { --rm-bg: #F3FAF6; --rm-paper: #fff; --rm-line: #D5E8DD; --rm-ink: #1B1530; --rm-ink-2: #3F3856; --rm-muted: #6E6886; --rm-grape: #6D3BEF; --rm-grape-dark: #5326D1; --rm-radius: 18px; --rm-radius-sm: 12px; }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--rm-bg); color: var(--rm-ink); font: 17px/1.6 var(--rm-font-body); -webkit-font-smoothing: antialiased; }
-a { color: inherit; }
-:focus-visible { outline: 3px solid var(--rm-grape); outline-offset: 3px; border-radius: 6px; }
-.wrap { width: min(100% - 56px, 1120px); margin-inline: auto; }
-.skip-link { position: absolute; z-index: 2; top: 12px; left: -9999px; padding: 10px 14px; border-radius: var(--rm-radius-sm); background: var(--rm-paper); }
-.skip-link:focus { left: 16px; }
-.text-link:hover { color: var(--rm-grape-dark); }
-.guide { min-height: calc(100vh - 180px); padding-top: 64px; padding-bottom: 88px; }
-.guide-header { max-width: 760px; margin-bottom: 38px; }
-.guide-header h1 { margin: 0; font: 800 clamp(38px, 5vw, 58px)/1.05 var(--rm-font-display); letter-spacing: -0.03em; }
-.guide-header p { margin-top: 20px; color: var(--rm-ink-2); font-size: 19px; }
-.eyebrow { display: inline-block; margin-bottom: 14px; color: var(--rm-grape-dark); font-size: 14px; font-weight: 600; letter-spacing: 0.02em; }
-.guide-content { max-width: 760px; }
-.guide-content section { padding-bottom: 32px; }
-.guide-content h2 { margin: 0 0 14px; font: 800 clamp(25px, 3vw, 32px)/1.05 var(--rm-font-display); letter-spacing: -0.03em; }
-.guide-content p { margin: 0; color: var(--rm-ink-2); }
-.guide-content p + p { margin-top: 12px; }
-.guide-content ol, .guide-content ul { display: grid; gap: 10px; margin: 16px 0 0; padding-left: 24px; color: var(--rm-ink-2); }
-.guide-content li { padding-left: 4px; }
-.guide-note { margin: 24px 0; padding: 20px 22px; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); background: var(--rm-paper); }
-.text-link { color: var(--rm-grape-dark); font-weight: 600; }
-footer { padding: 32px 0 48px; border-top: 1px solid var(--rm-line); color: var(--rm-muted); font-size: 14px; }
-.footer-content { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
-footer p { margin: 0; color: var(--rm-muted); }
-@media (max-width: 620px) { .wrap { width: min(100% - 40px, 1120px); } .guide { padding-top: 44px; padding-bottom: 64px; } .guide-header p { font-size: 17px; } }
-`;
+const structuredData = buildGuideStructuredData({
+  slug: "gmail-recurring-email-extension-alternative",
+  h1: "A free alternative to Gmail recurring email extensions",
+  metaDescription: description,
+  faqs: [
+    {
+      question:
+        "Why use a web app instead of a Chrome extension for recurring Gmail emails?",
+      answer:
+        "A web app works on desktop, iPhone, and Android without injecting buttons into Gmail, keeps sending when your browser or laptop is off, and does not break when Gmail updates its UI.",
+    },
+    {
+      question: "Does RecurMail have a 3-email cap or add branding to emails?",
+      answer:
+        "No. RecurMail is free with no paid tiers, no 3-email free cap, and zero promotional branding or watermarks added to your outgoing emails.",
+    },
+  ],
+});
+
+const related = getGuideSummariesBySlugs([
+  "recurring-emails-for-gmail-alternative",
+  "free-boomerang-alternative-gmail",
+  "free-right-inbox-alternative-gmail",
+]);
 
 export default function GmailExtensionAlternativeGuide() {
   return (
     <>
-      <style>{guideStyles}</style>
-      <a className="skip-link" href="#main">
+      <style>{guideBaseStyles}</style>
+      <a className={styles.skipLink} href="#main">
         Skip to content
       </a>
       <SiteHeader variant="guide" relatedGuide="extension" />
-      <main id="main" className="guide wrap">
+      <main id="main" className={`${styles.guide} ${styles.wrap}`}>
         <article>
-          <header className="guide-header">
-            <span className="eyebrow">Gmail guide</span>
+          <nav className={styles.breadcrumb} aria-label="Breadcrumb">
+            <a href="/">Home</a>
+            <span aria-hidden="true">/</span>
+            <a href="/guides">Guides</a>
+            <span aria-hidden="true">/</span>
+            <span aria-current="page">Extension alternative</span>
+          </nav>
+          <header className={styles.guideHeader}>
+            <span className={styles.eyebrow}>Gmail guide</span>
             <h1>A free alternative to Gmail recurring email extensions</h1>
-            <p>
+            <p className={styles.lead}>
               A browser extension can add repeat scheduling to the Gmail screen.
               A separate service can manage schedules outside the browser and
-              send from your Gmail account.
+              send from your Gmail account—with no 3-email cap and zero branding
+              in your emails.
             </p>
           </header>
-          <div className="guide-content">
-            <section aria-labelledby="compare-title">
+          <div className={styles.guideContent}>
+            <section className={styles.section} aria-labelledby="compare-title">
               <h2 id="compare-title">What to compare before choosing</h2>
               <p>
                 Check where schedules are stored, whether your computer must
-                stay open, which Google permissions the tool requests, and how
-                it handles time zones and failed sends. Those details affect how
-                a schedule behaves after setup.
+                stay open, which Google permissions the tool requests, whether
+                the free tier caps you at 3 recurring emails or appends a
+                branding tagline, and how it handles time zones and failed
+                sends. Those details affect how a schedule behaves after setup.
               </p>
               <p>
                 An extension works in the browser where you installed it. A
@@ -99,7 +109,10 @@ export default function GmailExtensionAlternativeGuide() {
                 so your browser and phone can be off when an email is due.
               </p>
             </section>
-            <section aria-labelledby="permissions-title">
+            <section
+              className={styles.section}
+              aria-labelledby="permissions-title"
+            >
               <h2 id="permissions-title">Review Gmail permissions</h2>
               <p>
                 Before connecting any tool, read the Google permissions screen.
@@ -107,25 +120,27 @@ export default function GmailExtensionAlternativeGuide() {
                 to read your inbox, drafts, or contacts. You can remove an
                 app&apos;s access later from your Google account settings.
               </p>
-              <div className="guide-note">
+              <div className={styles.note}>
                 <p>
                   RecurMail requests permission to send email on your behalf. It
                   cannot read your inbox, sent mail, drafts, or contacts.
-                  Scheduled messages appear in your Sent folder.
+                  Scheduled messages appear in your Sent folder with zero
+                  promotional footer.
                 </p>
               </div>
             </section>
-            <section aria-labelledby="which-title">
+            <section className={styles.section} aria-labelledby="which-title">
               <h2 id="which-title">Which option fits your workflow?</h2>
-              <ul>
+              <ul className={styles.list}>
                 <li>
                   Choose an extension if you want scheduling controls inside
                   Gmail and are comfortable relying on a browser add-on.
                 </li>
                 <li>
                   Choose a separate service if schedules should keep running
-                  when your devices are off, or if you want to manage them from
-                  a web app or phone.
+                  when your devices are off, if you want to avoid 3-email caps
+                  and promotional footers, or if you want to manage schedules
+                  from a phone.
                 </li>
                 <li>
                   Use Gmail Schedule send for a single message that should go
@@ -133,26 +148,70 @@ export default function GmailExtensionAlternativeGuide() {
                 </li>
               </ul>
             </section>
-            <section aria-labelledby="learn-title">
-              <h2 id="learn-title">Learn how recurring email works</h2>
+
+            <section className={styles.ctaCard} aria-labelledby="guide-cta">
+              <h2 id="guide-cta">
+                Skip the extension — schedule recurring Gmail emails free
+              </h2>
               <p>
+                Works in any desktop or phone browser, adds zero branding to
+                your emails, and is open source under GNU AGPL-3.0.
+              </p>
+              <div className={styles.ctaActions}>
                 <a
-                  className="text-link"
-                  href="/"
+                  className={styles.ctaPrimary}
+                  href="/auth/signin"
+                  data-track="cta_click"
+                  data-track-location="guide"
+                  data-track-label="create_free_account_extension_alternative"
+                >
+                  Create free account
+                </a>
+                <a
+                  className={styles.ctaSecondary}
+                  href="/#how-it-works"
                   data-track="cta_click"
                   data-track-location="guide"
                   data-track-label="features_and_privacy"
                 >
                   See RecurMail&apos;s features and privacy details
                 </a>
-                , or read{" "}
-                <a className="text-link" href="/guides/recurring-email-gmail">
+              </div>
+            </section>
+
+            <section className={styles.section} aria-labelledby="learn-title">
+              <h2 id="learn-title">Compare specific Gmail tools</h2>
+              <div className={styles.relatedGrid}>
+                {related.map((item) => (
+                  <a
+                    key={item.slug}
+                    className={styles.relatedCard}
+                    href={`/guides/${item.slug}`}
+                  >
+                    <span className={styles.relatedCat}>{item.category}</span>
+                    <h3>{item.shortTitle}</h3>
+                    <p>{item.shortDescription}</p>
+                  </a>
+                ))}
+              </div>
+              <p style={{ marginTop: "16px" }}>
+                Read{" "}
+                <a
+                  className={styles.textLink}
+                  href="/guides/recurring-email-gmail"
+                >
                   how to send recurring email in Gmail
+                </a>{" "}
+                or{" "}
+                <a className={styles.textLink} href="/guides">
+                  browse all Gmail guides &rarr;
                 </a>
-                .
               </p>
             </section>
           </div>
+          <script type="application/ld+json">
+            {JSON.stringify(structuredData).replace(/</g, "\\u003c")}
+          </script>
         </article>
       </main>
       <SiteFooter variant="marketing" />

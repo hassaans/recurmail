@@ -1,14 +1,20 @@
 import type { Metadata } from "next";
+import { guideBaseStyles } from "../../../components/GuidePage";
+import styles from "../../../components/GuidePage.module.css";
 import { SiteFooter } from "../../../components/SiteFooter";
 import { SiteHeader } from "../../../components/SiteHeader";
+import {
+  buildGuideStructuredData,
+  getGuideSummariesBySlugs,
+  SITE_URL,
+} from "../../../lib/guides";
 
-const siteUrl = "https://recurmail.com";
-const pageUrl = `${siteUrl}/guides/recurring-email-gmail`;
+const pageUrl = `${SITE_URL}/guides/recurring-email-gmail`;
 const description =
   "Learn what Gmail's Schedule send can do, where it falls short for repeat messages, and how to send recurring email from your Gmail account.";
 
 export const metadata: Metadata = {
-  metadataBase: new URL(siteUrl),
+  metadataBase: new URL(SITE_URL),
   title: "How to Send Recurring Email in Gmail | RecurMail",
   description,
   alternates: { canonical: pageUrl },
@@ -20,7 +26,7 @@ export const metadata: Metadata = {
     url: pageUrl,
     images: [
       {
-        url: `${siteUrl}/opengraph-image`,
+        url: `${SITE_URL}/opengraph-image`,
         width: 1200,
         height: 630,
         alt: "RecurMail sends recurring email from Gmail",
@@ -31,61 +37,74 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "How to Send Recurring Email in Gmail | RecurMail",
     description,
-    images: [`${siteUrl}/opengraph-image`],
+    images: [`${SITE_URL}/opengraph-image`],
   },
 };
 
-const guideStyles = `
-:root { --rm-bg: #F3FAF6; --rm-paper: #fff; --rm-line: #D5E8DD; --rm-ink: #1B1530; --rm-ink-2: #3F3856; --rm-muted: #6E6886; --rm-grape: #6D3BEF; --rm-grape-dark: #5326D1; --rm-radius: 18px; --rm-radius-sm: 12px; }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--rm-bg); color: var(--rm-ink); font: 17px/1.6 var(--rm-font-body); -webkit-font-smoothing: antialiased; }
-a { color: inherit; }
-:focus-visible { outline: 3px solid var(--rm-grape); outline-offset: 3px; border-radius: 6px; }
-.wrap { width: min(100% - 56px, 1120px); margin-inline: auto; }
-.skip-link { position: absolute; z-index: 2; top: 12px; left: -9999px; padding: 10px 14px; border-radius: var(--rm-radius-sm); background: var(--rm-paper); }
-.skip-link:focus { left: 16px; }
-.text-link:hover { color: var(--rm-grape-dark); }
-.guide { min-height: calc(100vh - 180px); padding-top: 64px; padding-bottom: 88px; }
-.guide-header { max-width: 760px; margin-bottom: 38px; }
-.guide-header h1 { margin: 0; font: 800 clamp(38px, 5vw, 58px)/1.05 var(--rm-font-display); letter-spacing: -0.03em; }
-.guide-header p { margin-top: 20px; color: var(--rm-ink-2); font-size: 19px; }
-.eyebrow { display: inline-block; margin-bottom: 14px; color: var(--rm-grape-dark); font-size: 14px; font-weight: 600; letter-spacing: 0.02em; }
-.guide-content { max-width: 760px; }
-.guide-content section { padding-bottom: 32px; }
-.guide-content h2 { margin: 0 0 14px; font: 800 clamp(25px, 3vw, 32px)/1.05 var(--rm-font-display); letter-spacing: -0.03em; }
-.guide-content p { margin: 0; color: var(--rm-ink-2); }
-.guide-content p + p { margin-top: 12px; }
-.guide-content ol, .guide-content ul { display: grid; gap: 10px; margin: 16px 0 0; padding-left: 24px; color: var(--rm-ink-2); }
-.guide-content li { padding-left: 4px; }
-.guide-note { margin: 24px 0; padding: 20px 22px; border: 1px solid var(--rm-line); border-radius: var(--rm-radius); background: var(--rm-paper); }
-.text-link { color: var(--rm-grape-dark); font-weight: 600; }
-footer { padding: 32px 0 48px; border-top: 1px solid var(--rm-line); color: var(--rm-muted); font-size: 14px; }
-.footer-content { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
-footer p { margin: 0; color: var(--rm-muted); }
-@media (max-width: 620px) { .wrap { width: min(100% - 40px, 1120px); } .guide { padding-top: 44px; padding-bottom: 64px; } .guide-header p { font-size: 17px; } }
-`;
+const structuredData = buildGuideStructuredData({
+  slug: "recurring-email-gmail",
+  h1: "How to send recurring email in Gmail",
+  metaDescription: description,
+  stepsHeading: "Set up an email that repeats",
+  steps: [
+    {
+      name: "Connect your Gmail account",
+      text: "Connect the Gmail account the email should come from. RecurMail only asks for send permission and cannot read your inbox.",
+    },
+    {
+      name: "Write the email",
+      text: "Add the recipients, subject, and message you want to send.",
+    },
+    {
+      name: "Pick a repeat pattern",
+      text: "Choose daily, weekly, monthly, or custom timing along with your time zone.",
+    },
+    {
+      name: "Review next send times and save",
+      text: "Check the next send dates, optionally send yourself a test email, and save the schedule.",
+    },
+  ],
+});
+
+const related = getGuideSummariesBySlugs([
+  "recurring-email-gmail-iphone-android",
+  "monthly-rent-reminder-email-gmail",
+  "free-boomerang-alternative-gmail",
+]);
 
 export default function RecurringEmailGmailGuide() {
   return (
     <>
-      <style>{guideStyles}</style>
-      <a className="skip-link" href="#main">
+      <style>{guideBaseStyles}</style>
+      <a className={styles.skipLink} href="#main">
         Skip to content
       </a>
       <SiteHeader variant="guide" relatedGuide="gmail" />
-      <main id="main" className="guide wrap">
+      <main id="main" className={`${styles.guide} ${styles.wrap}`}>
         <article>
-          <header className="guide-header">
-            <span className="eyebrow">Gmail guide</span>
+          <nav className={styles.breadcrumb} aria-label="Breadcrumb">
+            <a href="/">Home</a>
+            <span aria-hidden="true">/</span>
+            <a href="/guides">Guides</a>
+            <span aria-hidden="true">/</span>
+            <span aria-current="page">
+              How to send recurring email in Gmail
+            </span>
+          </nav>
+          <header className={styles.guideHeader}>
+            <span className={styles.eyebrow}>Gmail guide</span>
             <h1>How to send recurring email in Gmail</h1>
-            <p>
+            <p className={styles.lead}>
               Gmail can send a message later once. To repeat the same email
               weekly or monthly, use a recurring email tool that sends through
               your Gmail account.
             </p>
           </header>
-          <div className="guide-content">
-            <section aria-labelledby="schedule-send-title">
+          <div className={styles.guideContent}>
+            <section
+              className={styles.section}
+              aria-labelledby="schedule-send-title"
+            >
               <h2 id="schedule-send-title">What Gmail Schedule send does</h2>
               <p>
                 Gmail&apos;s Schedule send lets you choose a future date and
@@ -98,9 +117,9 @@ export default function RecurringEmailGmailGuide() {
                 keeps one message and schedule together.
               </p>
             </section>
-            <section aria-labelledby="set-up-title">
+            <section className={styles.section} aria-labelledby="set-up-title">
               <h2 id="set-up-title">Set up an email that repeats</h2>
-              <ol>
+              <ol className={styles.list}>
                 <li>Connect the Gmail account the email should come from.</li>
                 <li>
                   Add the recipients, subject, and message you want to send.
@@ -108,15 +127,19 @@ export default function RecurringEmailGmailGuide() {
                 <li>Choose a repeat pattern, time, and time zone.</li>
                 <li>Review the next send date and save the schedule.</li>
               </ol>
-              <div className="guide-note">
+              <div className={styles.note}>
                 <p>
                   RecurMail sends each message from your Gmail address, so it
                   appears in Sent and replies come back to you. It requests
-                  permission to send email and cannot read your inbox.
+                  permission to send email and cannot read your inbox, and adds
+                  zero branding to your emails.
                 </p>
               </div>
             </section>
-            <section aria-labelledby="patterns-title">
+            <section
+              className={styles.section}
+              aria-labelledby="patterns-title"
+            >
               <h2 id="patterns-title">
                 Choose a schedule that fits the message
               </h2>
@@ -131,29 +154,70 @@ export default function RecurringEmailGmailGuide() {
                 out.
               </p>
             </section>
-            <section aria-labelledby="next-title">
-              <h2 id="next-title">See the recurring email options</h2>
+
+            <section className={styles.ctaCard} aria-labelledby="guide-cta">
+              <h2 id="guide-cta">
+                Try recurring Gmail emails free in under two minutes
+              </h2>
               <p>
+                No browser extension, no paid tiers, zero branding in your
+                emails, and Google-verified send-only access.
+              </p>
+              <div className={styles.ctaActions}>
                 <a
-                  className="text-link"
-                  href="/"
+                  className={styles.ctaPrimary}
+                  href="/auth/signin"
+                  data-track="cta_click"
+                  data-track-location="guide"
+                  data-track-label="create_free_account_recurring_email_gmail"
+                >
+                  Create free account
+                </a>
+                <a
+                  className={styles.ctaSecondary}
+                  href="/#how-it-works"
                   data-track="cta_click"
                   data-track-location="guide"
                   data-track-label="how_recurmail_works"
                 >
                   Read how RecurMail works
-                </a>{" "}
-                or compare it with a{" "}
+                </a>
+              </div>
+            </section>
+
+            <section className={styles.section} aria-labelledby="next-title">
+              <h2 id="next-title">More Gmail recurring email guides</h2>
+              <div className={styles.relatedGrid}>
+                {related.map((item) => (
+                  <a
+                    key={item.slug}
+                    className={styles.relatedCard}
+                    href={`/guides/${item.slug}`}
+                  >
+                    <span className={styles.relatedCat}>{item.category}</span>
+                    <h3>{item.shortTitle}</h3>
+                    <p>{item.shortDescription}</p>
+                  </a>
+                ))}
+              </div>
+              <p style={{ marginTop: "16px" }}>
+                Compare with a{" "}
                 <a
-                  className="text-link"
+                  className={styles.textLink}
                   href="/guides/gmail-recurring-email-extension-alternative"
                 >
                   Gmail recurring email extension alternative
+                </a>{" "}
+                or{" "}
+                <a className={styles.textLink} href="/guides">
+                  browse all Gmail guides &rarr;
                 </a>
-                .
               </p>
             </section>
           </div>
+          <script type="application/ld+json">
+            {JSON.stringify(structuredData).replace(/</g, "\\u003c")}
+          </script>
         </article>
       </main>
       <SiteFooter variant="marketing" />
