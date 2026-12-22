@@ -412,8 +412,8 @@ export default function HomePage() {
             </ol>
             <div id="demo" className="demo-box">
               <div className="demo-head">
-                <h3>Watch a 47-second walkthrough</h3>
-                <span>No sign-up required to preview · Captioned</span>
+                <h3>Watch a 1-minute walkthrough</h3>
+                <span>Narrated with captions · No sign-up required</span>
               </div>
               <div className="demo-frame">
                 <video
@@ -422,7 +422,7 @@ export default function HomePage() {
                   playsInline
                   preload="metadata"
                   poster="/opengraph-image"
-                  aria-label="47-second walkthrough showing how to schedule a recurring Gmail email in RecurMail"
+                  aria-label="Narrated walkthrough showing how to connect Gmail and schedule a recurring email in RecurMail"
                 >
                   <source src="/demo/recurmail-demo.mp4" type="video/mp4" />
                   <track
