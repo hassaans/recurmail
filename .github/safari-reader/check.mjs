@@ -75,7 +75,9 @@ try {
       failures.push(`${routePath}: detector error ${result.error}`);
     } else if (result.available !== (expected === "yes")) {
       const got = result.available;
-      failures.push(`${routePath}: Reader available=${got}, expected ${expected}`);
+      failures.push(
+        `${routePath}: Reader available=${got}, expected ${expected}`,
+      );
     }
   }
 } finally {
