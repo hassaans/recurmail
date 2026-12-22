@@ -84,7 +84,9 @@ jobs:
             }
             Promise.all([freePort(), freePort()]).then(([a, b]) => console.log(a, b));
           ')
-          RECURMAIL_E2E_WEB_PORT="$web_port" RECURMAIL_E2E_FAKE_PORT="$fake_port" pnpm e2e
+          # Allow headroom for on-demand next dev compilation under background macOS runner QoS.
+          RECURMAIL_E2E_WEB_PORT="$web_port" RECURMAIL_E2E_FAKE_PORT="$fake_port" \
+            pnpm exec playwright test --config=e2e/playwright.config.ts --timeout=60000
 
   database-tests:
     name: Database tests
