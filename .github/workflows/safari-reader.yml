@@ -2,8 +2,9 @@ name: Safari Reader
 
 # iOS Safari can open pages in Reader automatically. The homepage is a product
 # page, not an article, so Reader must not be available on it. This runs
-# Safari's own Reader detection against a production build on TeamMesh
-# self-hosted macOS runners (managed by TeamMesh.app).
+# Safari's own Reader detection (extracted from macOS at run time) inside
+# headless WebKit against a production build on TeamMesh self-hosted macOS
+# runners (managed by TeamMesh.app).
 
 on:
   pull_request:
@@ -75,19 +76,13 @@ jobs:
           PY
           test -s "$RUNNER_TEMP/reader-sources.txt"
           python3 .github/safari-reader/extract.py "$RUNNER_TEMP/reader-sources.txt" "$RUNNER_TEMP/reader.js"
-      - name: Ensure safaridriver is enabled
-        run: |
-          if sudo -n true 2>/dev/null; then
-            sudo -n safaridriver --enable
-          else
-            echo "Non-interactive sudo is unavailable on this self-hosted macOS runner; assuming safaridriver is already enabled."
-          fi
-      - run: python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install --quiet selenium==4.27.1
+      - name: Install Playwright WebKit
+        run: pnpm exec playwright install webkit
       - name: Check Reader availability
         # The guide is a real article and must stay readable: it proves the
         # detector works, so a broken extraction cannot pass the homepage.
         run: >
-          "$RUNNER_TEMP/venv/bin/python" .github/safari-reader/check.py "$RUNNER_TEMP/reader.js" "http://127.0.0.1:${NEXT_PORT}"
+          node .github/safari-reader/check.mjs "$RUNNER_TEMP/reader.js" "http://127.0.0.1:${NEXT_PORT}"
           /=no /guides/recurring-email-gmail=yes
       - name: Stop the web app
         if: always()
