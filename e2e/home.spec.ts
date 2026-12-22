@@ -300,19 +300,27 @@ test("dashboard logo uses the brand font and keeps space between mark and wordma
   expect(localFontResponses.length).toBeGreaterThanOrEqual(2);
 });
 
-test("crawler routes list the homepage and both guides", async ({
+test("crawler routes list the homepage, guides hub, and all guides", async ({
   request,
 }) => {
   const sitemapResponse = await request.get("/sitemap.xml");
   expect(sitemapResponse.status()).toBe(200);
   const sitemap = await sitemapResponse.text();
   expect(sitemap).toContain(`<loc>${siteUrl}</loc>`);
-  expect(sitemap).toContain(
-    `<loc>${siteUrl}/guides/recurring-email-gmail</loc>`,
-  );
-  expect(sitemap).toContain(
-    `<loc>${siteUrl}/guides/gmail-recurring-email-extension-alternative</loc>`,
-  );
+  expect(sitemap).toContain(`<loc>${siteUrl}/guides</loc>`);
+  for (const slug of [
+    "recurring-email-gmail",
+    "gmail-recurring-email-extension-alternative",
+    "free-boomerang-alternative-gmail",
+    "free-right-inbox-alternative-gmail",
+    "recurring-emails-for-gmail-alternative",
+    "recurring-email-gmail-iphone-android",
+    "monthly-rent-reminder-email-gmail",
+    "monthly-invoice-follow-up-email-gmail",
+    "weekly-status-update-email-gmail",
+  ]) {
+    expect(sitemap).toContain(`<loc>${siteUrl}/guides/${slug}</loc>`);
+  }
 
   const robotsResponse = await request.get("/robots.txt");
   expect(robotsResponse.status()).toBe(200);
@@ -367,6 +375,44 @@ test("guide routes render useful content and page metadata", async ({
     await expect(
       page.getByText("Gmail is a trademark of Google LLC."),
     ).toBeVisible();
+    const jsonLd = await page
+      .locator('script[type="application/ld+json"]')
+      .textContent();
+    expect(jsonLd).toBeTruthy();
+    expect(jsonLd).toContain("Article");
+  }
+
+  const hubResponse = await page.goto("/guides");
+  expect(hubResponse?.status()).toBe(200);
+  await expect(page.locator("h1")).toHaveCount(1);
+  await expect(
+    page.getByText("Gmail is a trademark of Google LLC."),
+  ).toBeVisible();
+
+  for (const slug of [
+    "free-boomerang-alternative-gmail",
+    "free-right-inbox-alternative-gmail",
+    "recurring-emails-for-gmail-alternative",
+    "recurring-email-gmail-iphone-android",
+    "monthly-rent-reminder-email-gmail",
+    "monthly-invoice-follow-up-email-gmail",
+    "weekly-status-update-email-gmail",
+  ]) {
+    const response = await page.goto(`/guides/${slug}`);
+    expect(response?.status(), slug).toBe(200);
+    await expect(page.locator("h1")).toHaveCount(1);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+      "href",
+      `${siteUrl}/guides/${slug}`,
+    );
+    const jsonLd = await page
+      .locator('script[type="application/ld+json"]')
+      .textContent();
+    expect(jsonLd, slug).toContain("Article");
+    expect(jsonLd, slug).toContain("FAQPage");
+    await expect(
+      page.getByText("Gmail is a trademark of Google LLC."),
+    ).toBeVisible();
   }
 });
 
@@ -377,8 +423,11 @@ test("homepage and guides fit a narrow screen and keep the skip link available",
 
   const paths = [
     "/",
+    "/guides",
     "/guides/recurring-email-gmail",
     "/guides/gmail-recurring-email-extension-alternative",
+    "/guides/free-boomerang-alternative-gmail",
+    "/guides/monthly-rent-reminder-email-gmail",
   ];
 
   for (const path of paths) {
