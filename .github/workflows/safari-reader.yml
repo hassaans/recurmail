@@ -28,6 +28,7 @@ permissions:
 jobs:
   reader:
     name: Homepage is not offered in Safari Reader
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macos, teammesh-macos]
     timeout-minutes: 30
     steps:

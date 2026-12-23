@@ -18,6 +18,7 @@ permissions:
 jobs:
   quality:
     name: Typecheck, lint, unit and browser tests
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # Runs on TeamMesh self-hosted macOS runner so Playwright Chromium runs
     # natively without needing root/sudo apt-get dependencies inside Linux Docker.
     runs-on: [self-hosted, macos, teammesh-macos]
@@ -90,6 +91,7 @@ jobs:
 
   database-tests:
     name: Database tests
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, teammesh-linux]
     timeout-minutes: 20
     steps:
@@ -154,12 +156,16 @@ jobs:
 
   secret-scan:
     name: Gitleaks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, teammesh-linux]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # Persistent Linux runner keeps /tmp across jobs; gitleaks-action@v3 fails if /tmp/gitleaks.tmp exists.
+      - name: Clean stale Gitleaks temp files
+        run: rm -rf /tmp/gitleaks.tmp /tmp/gitleaks-*
       - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
