@@ -1,7 +1,7 @@
 create extension if not exists pgtap with schema extensions;
 
 begin;
-select plan(36);
+select plan(37);
 
 insert into auth.users (id, email, aud, role) values
   ('00000000-0000-4000-8000-000000000031', 'multi@example.test', 'authenticated', 'authenticated'),
@@ -27,6 +27,12 @@ select throws_ok(
   '23514', null, 'the eleventh account is rejected server-side'
 );
 delete from public.gmail_connections where user_id = '00000000-0000-4000-8000-000000000031' and google_email like 'extra%';
+select throws_ok(
+  $$update public.gmail_connections set status = 'disconnected'
+    where id = '40000000-0000-4000-8000-000000000031'$$,
+  '23514', 'new row for relation "gmail_connections" violates check constraint "gmail_connections_status_check"',
+  'disconnected is not a connection status: disconnecting deletes the row'
+);
 
 insert into public.schedules (
   id, user_id, gmail_connection_id, subject, body_text, "to", rrule, timezone, next_send_at, status
