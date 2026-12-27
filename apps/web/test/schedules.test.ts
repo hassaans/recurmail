@@ -900,6 +900,121 @@ describe("US-005 schedule HTTP handlers with injected persistence", () => {
     },
   );
 
+  it.each([
+    ["COUNT without DTSTART", { rrule: "FREQ=DAILY;COUNT=3" }, /DTSTART/],
+    ["INTERVAL without DTSTART", { rrule: "FREQ=DAILY;INTERVAL=2" }, /DTSTART/],
+    [
+      "excessive COUNT",
+      { rrule: "DTSTART:20260701T090000\nRRULE:FREQ=DAILY;COUNT=2147483647" },
+      /COUNT/,
+    ],
+    [
+      "ancient DTSTART",
+      { rrule: "DTSTART:19700101T000000Z\nRRULE:FREQ=SECONDLY;COUNT=1000" },
+      /DTSTART must be within/,
+    ],
+    [
+      "folded ancient DTSTART",
+      { rrule: "DTSTART:19\n 700101T000000Z\nRRULE:FREQ=DAILY" },
+      /DTSTART must be within/,
+    ],
+    [
+      "never matching",
+      { rrule: "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30" },
+      /RRULE/,
+    ],
+    ["unbounded SECONDLY", { rrule: "FREQ=SECONDLY" }, /too often/],
+    ["oversized rrule", { rrule: "F".repeat(1001) }, /1 to 1000 characters/],
+    [
+      "oversized timezone",
+      { timezone: "Z".repeat(101) },
+      /1 to 100 characters/,
+    ],
+  ])(
+    "answers 400 and writes nothing for %s",
+    async (_label, changes, message) => {
+      const original = row();
+      const f = fixture([original]);
+      const responses = [
+        await f.handlers.create(
+          request("/api/schedules", "POST", { ...input(), ...changes }),
+        ),
+        await f.handlers.patch(
+          request("/api/schedules/schedule-1", "PATCH", changes),
+          original.id,
+        ),
+      ];
+      for (const response of responses) {
+        expect(response.status).toBe(400);
+        const { error } = await response.json();
+        expect(error.code).toBe("invalid_input");
+        expect(error.message).toMatch(message);
+        expect(error.message).not.toContain(String(Number.MAX_SAFE_INTEGER));
+      }
+      expect(f.store.create).not.toHaveBeenCalled();
+      expect(f.store.update).not.toHaveBeenCalled();
+      expect(f.rows).toEqual([original]);
+    },
+  );
+
+  it.each([
+    "FREQ=MINUTELY",
+    "DTSTART:20260701T090000Z\nRRULE:FREQ=SECONDLY;COUNT=1000",
+    "DTSTART:20160801T090000\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO",
+  ])("still creates %s", async (rrule) => {
+    const f = fixture();
+    const response = await f.handlers.create(
+      request("/api/schedules", "POST", input({ rrule })),
+    );
+    expect(response.status).toBe(201);
+    expect(f.rows).toHaveLength(1);
+  });
+
+  it("writes nothing when the forecast cannot load the other schedules", async () => {
+    const f = fixture();
+    f.store.list.mockRejectedValue(new Error("offline"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await f.handlers.create(
+      request("/api/schedules", "POST", input()),
+    );
+    logged.mockRestore();
+    expect(response.status).toBe(500);
+    expect(f.rows).toEqual([]);
+  });
+
+  it("edits a schedule stored before the DTSTART rule unless its rule changes", async () => {
+    const original = row({ rrule: "FREQ=DAILY;INTERVAL=2" });
+    const f = fixture([original]);
+    const patch = (changes: Partial<ScheduleInput>) =>
+      f.handlers.patch(
+        request("/api/schedules/schedule-1", "PATCH", changes),
+        original.id,
+      );
+    expect((await patch({ subject: "Renamed" })).status).toBe(200);
+    expect(f.rows[0].subject).toBe("Renamed");
+    expect((await patch({ rrule: "FREQ=DAILY;INTERVAL=3" })).status).toBe(400);
+    expect(f.rows[0].rrule).toBe(original.rrule);
+  });
+
+  it("blames an earlier schedule whose rule cannot be forecast", async () => {
+    const stored = row({ rrule: "FREQ=SECONDLY" });
+    const paused = row({ id: "paused", status: "paused" });
+    const f = fixture([stored, paused]);
+    for (const response of [
+      await f.handlers.create(request("/api/schedules", "POST", input())),
+      await f.handlers.resume(
+        request("/api/schedules/paused/resume", "POST"),
+        paused.id,
+      ),
+    ]) {
+      expect(response.status).toBe(400);
+      expect((await response.json()).error.message).toMatch(
+        /^Another active schedule/,
+      );
+    }
+    expect(f.rows).toEqual([stored, paused]);
+  });
+
   it("does not allow patch to transfer ownership or overwrite server-controlled fields", async () => {
     const original = row();
     const f = fixture([original]);

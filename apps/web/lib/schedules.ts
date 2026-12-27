@@ -3,6 +3,7 @@ import {
   type AccountType,
   dailyLimitCheck,
   nextOccurrence,
+  presets,
 } from "@recurmail/core";
 import type { ServerAnalytics } from "./analytics-server";
 import { isConnectionId, type PublicConnection } from "./connections";
@@ -76,6 +77,10 @@ export interface ScheduleStore {
     accessToken: string,
   ): Promise<SendHistoryRow[]>;
 }
+
+const MAX_RRULE_LENGTH = 1000;
+const MAX_TIMEZONE_LENGTH = 100;
+const MAX_DTSTART_AGE_YEARS = 10;
 
 const editableFields = [
   "gmail_connection_id",
@@ -161,6 +166,29 @@ function occurrence(rrule: string, timezone: string, at: Date): Date | null {
   }
 }
 
+/**
+ * Limits for a rule that is about to be saved. Core also bounds evaluation, so
+ * rules stored before these limits keep working until someone changes them.
+ */
+function checkNewRule(rrule: string, at: Date): void {
+  try {
+    presets.custom(rrule);
+  } catch (error) {
+    if (error instanceof RangeError) invalid(`Invalid RRULE: ${error.message}`);
+    throw error;
+  }
+  const start = /^DTSTART[^:]*:(\d{4})(\d{2})(\d{2})/i.exec(
+    rrule.trim().replace(/\r?\n[ \t]/g, ""),
+  );
+  if (!start) return;
+  const oldest = new Date(at);
+  oldest.setUTCFullYear(oldest.getUTCFullYear() - MAX_DTSTART_AGE_YEARS);
+  // ISO text compares by date and, unlike Date.UTC, reads year 0050 correctly.
+  const date = `${start[1]}-${start[2]}-${start[3]}`;
+  if (date < oldest.toISOString().slice(0, 10))
+    invalid(`DTSTART must be within the last ${MAX_DTSTART_AGE_YEARS} years`);
+}
+
 export type MessageContent = Pick<
   ScheduleInput,
   "subject" | "body_text" | "body_html"
@@ -193,7 +221,12 @@ export function normalizeMessageContent(
   };
 }
 
-function normalize(value: unknown, at: Date): ScheduleInput {
+/** `savedRule` is the stored rule when patching; keeping it skips new-rule limits. */
+function normalize(
+  value: unknown,
+  at: Date,
+  savedRule?: string,
+): ScheduleInput {
   const input = objectInput(value);
   const gmail_connection_id =
     !Object.hasOwn(input, "gmail_connection_id") ||
@@ -213,13 +246,14 @@ function normalize(value: unknown, at: Date): ScheduleInput {
   const bcc = Object.hasOwn(input, "bcc") ? recipients(input.bcc, "bcc") : [];
   if (to.length + cc.length + bcc.length === 0)
     invalid("At least one recipient is required");
-  const rrule = stringInput(input.rrule, "rrule", 1, Number.MAX_SAFE_INTEGER);
+  const rrule = stringInput(input.rrule, "rrule", 1, MAX_RRULE_LENGTH);
   const timezone = stringInput(
     input.timezone,
     "timezone",
     1,
-    Number.MAX_SAFE_INTEGER,
+    MAX_TIMEZONE_LENGTH,
   );
+  if (rrule !== savedRule) checkNewRule(rrule, at);
   occurrence(rrule, timezone, at);
   const source = Object.hasOwn(input, "source") ? input.source : "web";
   if (
@@ -412,25 +446,25 @@ export function createScheduleHandlers(config: {
   }
 
   // Gmail's daily recipient limit applies per sending account, so the forecast
-  // counts only the schedules that share this schedule's sender.
+  // counts only the schedules that share this schedule's sender. It runs before
+  // the write: a rule that cannot be forecast must not be left active.
   async function forecast(
     identity: Identity,
-    schedule: ScheduleRow,
+    schedule: ScheduleRow | Omit<ScheduleRow, "id">,
     accounts: PublicConnection[],
     at: Date,
-    status = 200,
   ) {
     const rows = await store.list(identity.user.id, identity.accessToken);
     const sender =
       accounts.find((own) => own.id === schedule.gmail_connection_id) ?? null;
     // Replace by ID as well as adding a new row, so a changed schedule is counted once.
-    const schedules = rows.filter(
+    const id = "id" in schedule ? schedule.id : null;
+    const others = rows.filter(
       (row) =>
         row.user_id === identity.user.id &&
-        row.id !== schedule.id &&
+        row.id !== id &&
         row.gmail_connection_id === schedule.gmail_connection_id,
     );
-    schedules.push(schedule);
     const personal = sender?.is_workspace === false;
     const domain = sender?.google_email.split("@").pop()?.toLowerCase();
     const account: AccountType =
@@ -439,31 +473,44 @@ export function createScheduleHandlers(config: {
         : domain === "googlemail.com"
           ? "googlemail.com"
           : "gmail.com";
-    const check = dailyLimitCheck(
-      schedules.map((row) => ({
-        status: row.status,
-        rrule: row.rrule,
-        timezone: row.timezone,
-        to: row.to,
-        cc: row.cc,
-        bcc: row.bcc,
-        nextSendAt: new Date(row.next_send_at),
-      })),
-      account,
-      at,
-    );
-    return scheduleJson(
-      {
-        schedule,
-        dailyLimitCheck: check,
-        ...(personal && sender && check.status !== "ok"
-          ? {
-              warning: `Personal Gmail daily recipient limit forecast for ${sender.google_email} is ${check.status} (${check.count}/${check.limit}).`,
-            }
-          : {}),
-      },
-      status,
-    );
+    const check = (schedules: (typeof schedule)[]) =>
+      dailyLimitCheck(
+        schedules.map((row) => ({
+          status: row.status,
+          rrule: row.rrule,
+          timezone: row.timezone,
+          to: row.to,
+          cc: row.cc,
+          bcc: row.bcc,
+          nextSendAt: new Date(row.next_send_at),
+        })),
+        account,
+        at,
+      );
+    let result: ReturnType<typeof check>;
+    try {
+      result = check([...others, schedule]);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      // Name the schedule at fault: this one, or one saved earlier.
+      try {
+        check([schedule]);
+      } catch (own) {
+        if (!(own instanceof RangeError)) throw own;
+        invalid("RRULE repeats too often to forecast the next 30 days");
+      }
+      invalid(
+        "Another active schedule for this Gmail account has a rule that cannot be forecast. Pause or change it first",
+      );
+    }
+    return {
+      dailyLimitCheck: result,
+      ...(personal && sender && result.status !== "ok"
+        ? {
+            warning: `Personal Gmail daily recipient limit forecast for ${sender.google_email} is ${result.status} (${result.count}/${result.limit}).`,
+          }
+        : {}),
+    };
   }
 
   async function update(
@@ -506,18 +553,17 @@ export function createScheduleHandlers(config: {
           accounts,
           true,
         );
-        const schedule = await store.create(
-          {
-            ...input,
-            gmail_connection_id: sender?.id ?? null,
-            user_id: identity.user.id,
-            status: "active",
-            next_send_at: nextSend(input, at),
-            created_at: at.toISOString(),
-            updated_at: at.toISOString(),
-          },
-          identity.accessToken,
-        );
+        const draft: Omit<ScheduleRow, "id"> = {
+          ...input,
+          gmail_connection_id: sender?.id ?? null,
+          user_id: identity.user.id,
+          status: "active",
+          next_send_at: nextSend(input, at),
+          created_at: at.toISOString(),
+          updated_at: at.toISOString(),
+        };
+        const limits = await forecast(identity, draft, accounts, at);
+        const schedule = await store.create(draft, identity.accessToken);
         await track(request, "schedule_created", {
           userId: identity.user.id,
           userEmail: identity.user.email,
@@ -526,7 +572,7 @@ export function createScheduleHandlers(config: {
             source: schedule.source,
           },
         });
-        return forecast(identity, schedule, accounts, at, 201);
+        return scheduleJson({ schedule, ...limits }, 201);
       }),
     patch: (request: Request, id: string) =>
       run("patch", request, true, async (identity) => {
@@ -541,7 +587,11 @@ export function createScheduleHandlers(config: {
           fields.map((field) => [field, input[field]]),
         );
         const at = new Date(now());
-        const normalized = normalize({ ...original, ...provided }, at);
+        const normalized = normalize(
+          { ...original, ...provided },
+          at,
+          original.rrule,
+        );
         const ruleChanged =
           fields.includes("rrule") || fields.includes("timezone");
         // A finished schedule was paused by the cron because its rule ran
@@ -567,6 +617,12 @@ export function createScheduleHandlers(config: {
           ...(ruleChanged ? { next_send_at: nextSend(normalized, at) } : {}),
           ...(restart ? { status: "active" as const } : {}),
         };
+        const limits = await forecast(
+          identity,
+          { ...original, ...changes },
+          accounts,
+          at,
+        );
         const schedule = await update(identity, id, changes);
         await track(request, "schedule_updated", {
           userId: identity.user.id,
@@ -577,7 +633,7 @@ export function createScheduleHandlers(config: {
             restarted: restart,
           },
         });
-        return forecast(identity, schedule, accounts, at);
+        return scheduleJson({ schedule, ...limits });
       }),
     delete: (request: Request, id: string) =>
       run("delete", request, true, async (identity) => {
@@ -612,16 +668,23 @@ export function createScheduleHandlers(config: {
         const accounts = await connections(identity);
         senderFor(original.gmail_connection_id, accounts, true);
         const at = new Date(now());
-        const schedule = await update(identity, id, {
+        const changes: ScheduleChanges = {
           status: "active",
           next_send_at: nextSend(original, at),
           updated_at: at.toISOString(),
-        });
+        };
+        const limits = await forecast(
+          identity,
+          { ...original, ...changes },
+          accounts,
+          at,
+        );
+        const schedule = await update(identity, id, changes);
         await track(request, "schedule_resumed", {
           userId: identity.user.id,
           userEmail: identity.user.email,
         });
-        return forecast(identity, schedule, accounts, at);
+        return scheduleJson({ schedule, ...limits });
       }),
     pauseAll: (request: Request) =>
       run("pauseAll", request, true, async (identity) => {
