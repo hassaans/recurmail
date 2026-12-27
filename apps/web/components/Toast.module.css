@@ -24,16 +24,6 @@
   pointer-events: auto;
   animation: toast-in 180ms ease-out;
 }
-.success .icon {
-  background: var(--rm-teal);
-}
-.error {
-  background: var(--rm-danger-ink);
-  border-color: transparent;
-}
-.error .icon {
-  background: rgba(255, 255, 255, 0.22);
-}
 .icon {
   display: grid;
   flex: none;
@@ -43,6 +33,16 @@
   margin-top: 1px;
   border-radius: 50%;
   color: #fff;
+}
+.success .icon {
+  background: var(--rm-teal);
+}
+.error {
+  background: var(--rm-danger-ink);
+  border-color: transparent;
+}
+.error .icon {
+  background: rgba(255, 255, 255, 0.22);
 }
 .icon svg {
   width: 16px;

@@ -120,6 +120,94 @@ describe("browser event validation", () => {
     expect(cleanProperties({ when: new Date() })).toBeNull();
   });
 
+  // The column's limit is on pg_column_size, not on the JSON text. The sizes
+  // below were read from Postgres 17: 8 bytes, plus 8 for each property, plus
+  // the UTF-8 bytes of the keys and strings.
+  describe("the database's 2,048-byte limit on properties", () => {
+    /** String properties that Postgres stores in exactly `size` bytes. */
+    function stored(size: number, character = "x", count = 12) {
+      const width = new TextEncoder().encode(character).length;
+      const room = size - 8 - count * (8 + 3);
+      const each = Math.floor(room / count / width);
+      const values = Array.from({ length: count }, () =>
+        character.repeat(each),
+      );
+      values[count - 1] += "x".repeat(room - each * count * width);
+      return Object.fromEntries(
+        values.map((value, index) => [
+          `k${String(index).padStart(2, "0")}`,
+          value,
+        ]),
+      );
+    }
+
+    it.each([
+      ["one-byte", "x"],
+      ["two-byte", "\u00e9"],
+      ["three-byte", "\u6f22"],
+      ["four-byte", "\u{1f4e7}"],
+    ])(
+      "accepts 2,048 bytes of %s text and refuses 2,049",
+      (_name, character) => {
+        const fits = stored(2048, character);
+        expect(cleanProperties(fits)).toEqual(fits);
+        expect(cleanProperties(stored(2049, character))).toBeNull();
+      },
+    );
+
+    it("refuses properties whose JSON text fits but whose jsonb does not", () => {
+      const properties = stored(2049);
+      // Postgres prints a space after each colon and comma.
+      const text = JSON.stringify(properties).length + 12 + 11;
+      expect(text).toBeLessThanOrEqual(2048);
+      expect(cleanProperties(properties)).toBeNull();
+    });
+
+    it("refuses twelve properties at the length limit", () => {
+      const properties = Object.fromEntries(
+        Array.from({ length: 12 }, (_, index) => [
+          `key_${index}`,
+          "x".repeat(200),
+        ]),
+      );
+      expect(cleanProperties(properties)).toBeNull();
+      expect(
+        validateClientEvent({ event: "page_view", properties }),
+      ).toBeNull();
+    });
+
+    it("does not charge for the backslashes JSON adds", () => {
+      const quotes = stored(2048, '"');
+      expect(JSON.stringify(quotes).length).toBeGreaterThan(2048);
+      expect(cleanProperties(quotes)).toEqual(quotes);
+    });
+
+    it("counts a number as no smaller than Postgres stores it", () => {
+      // 8 bytes for the property, 1 for its key and 24 for the number. The
+      // largest Postgres stored for these values was 19.
+      for (const n of [
+        0,
+        25,
+        -1.234567890123456e-7,
+        5e-324,
+        Number.MAX_VALUE,
+      ]) {
+        const fits = { ...stored(2048 - 33, "x", 11), n };
+        expect(cleanProperties(fits)).toEqual(fits);
+        expect(
+          cleanProperties({ ...stored(2049 - 33, "x", 11), n }),
+        ).toBeNull();
+      }
+    });
+  });
+
+  it("refuses half a surrogate pair, which jsonb cannot hold", () => {
+    expect(cleanProperties({ label: "\ud83d" })).toBeNull();
+    expect(cleanProperties({ label: "\u{1f600}" })).toEqual({
+      label: "\u{1f600}",
+    });
+  });
+
   it("tells crawlers and scripts from browsers", () => {
     expect(isBotUserAgent("Mozilla/5.0 (compatible; Googlebot/2.1)")).toBe(
       true,

@@ -37,7 +37,6 @@
 .primary {
   border: 1px solid var(--rm-grape);
   background: var(--rm-grape);
-  color: #fff !important;
 }
 .primary:hover {
   background: var(--rm-grape-dark);
@@ -45,7 +44,13 @@
 .secondary {
   border: 1px solid var(--rm-line-strong, #b9cdbf);
   background: var(--rm-paper);
-  color: var(--rm-ink) !important;
+}
+/* The page's own `.page a` colour outranks a single class. */
+.actions .primary {
+  color: #fff;
+}
+.actions .secondary {
+  color: var(--rm-ink);
 }
 .primary:focus-visible,
 .secondary:focus-visible {
