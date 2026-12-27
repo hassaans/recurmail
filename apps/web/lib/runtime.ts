@@ -226,19 +226,28 @@ export async function runTestSendRoute(request: Request): Promise<Response> {
 }
 
 export function configuredRuntime(): ReturnType<typeof createRuntime> | null {
-  const env = process.env;
+  // Trimmed like the admin page's settings, so a newline pasted after a key
+  // cannot break sign-in while /admin keeps working.
+  const setting = (name: string) => process.env[name]?.trim();
+  const appUrl = setting("APP_URL");
+  const supabaseUrl = setting("SUPABASE_URL");
+  const publishableKey = setting("SUPABASE_PUBLISHABLE_KEY");
+  const secretKey = setting("SUPABASE_SECRET_KEY");
+  const googleClientId = setting("GOOGLE_CLIENT_ID");
+  const googleClientSecret = setting("GOOGLE_CLIENT_SECRET");
+  const key = setting("TOKEN_ENCRYPTION_KEY");
   if (
-    !env.APP_URL ||
-    !env.SUPABASE_URL ||
-    !env.SUPABASE_PUBLISHABLE_KEY ||
-    !env.SUPABASE_SECRET_KEY ||
-    !env.GOOGLE_CLIENT_ID ||
-    !env.GOOGLE_CLIENT_SECRET ||
-    !env.TOKEN_ENCRYPTION_KEY
+    !appUrl ||
+    !supabaseUrl ||
+    !publishableKey ||
+    !secretKey ||
+    !googleClientId ||
+    !googleClientSecret ||
+    !key
   )
     return null;
   try {
-    const app = new URL(env.APP_URL);
+    const app = new URL(appUrl);
     if (
       app.protocol !== "https:" &&
       !(
@@ -249,14 +258,14 @@ export function configuredRuntime(): ReturnType<typeof createRuntime> | null {
       return null;
     return createRuntime({
       origin: app.origin,
-      key: env.TOKEN_ENCRYPTION_KEY,
-      supabaseUrl: new URL(env.SUPABASE_URL).origin,
-      publishableKey: env.SUPABASE_PUBLISHABLE_KEY,
-      secretKey: env.SUPABASE_SECRET_KEY,
-      googleClientId: env.GOOGLE_CLIENT_ID,
-      googleClientSecret: env.GOOGLE_CLIENT_SECRET,
-      testOAuthOrigin: env.RECURMAIL_TEST_OAUTH_ORIGIN,
-      testGmailOrigin: env.RECURMAIL_TEST_GMAIL_ORIGIN,
+      key,
+      supabaseUrl: new URL(supabaseUrl).origin,
+      publishableKey,
+      secretKey,
+      googleClientId,
+      googleClientSecret,
+      testOAuthOrigin: setting("RECURMAIL_TEST_OAUTH_ORIGIN"),
+      testGmailOrigin: setting("RECURMAIL_TEST_GMAIL_ORIGIN"),
     });
   } catch {
     console.error("[ERROR] runtime_configuration_failed");

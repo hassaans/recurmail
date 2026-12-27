@@ -61,6 +61,31 @@ export class GmailSendError extends Error {
   }
 }
 
+/** A hung OAuth endpoint must not hold the user's request open. */
+export const GOOGLE_OAUTH_TIMEOUT_MS = 10_000;
+/** A send uploads the whole message, so it gets longer than a token request. */
+export const GMAIL_SEND_TIMEOUT_MS = 15_000;
+
+/**
+ * Google answers with JSON, but an outage can put an HTML error page in front
+ * of it. A body that is not a JSON object reads as empty, so callers reach
+ * their own typed error. A timeout or dropped connection still throws.
+ */
+export async function readGoogleJson(
+  response: Response,
+): Promise<Record<string, unknown>> {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) return {};
+    throw error;
+  }
+  return body && typeof body === "object"
+    ? (body as Record<string, unknown>)
+    : {};
+}
+
 // Browser tests may use a local provider; deployed builds always use Google.
 function loopbackOrigin(value: string, message: string): string {
   let endpoint: URL;
@@ -189,8 +214,9 @@ export function createGoogleProvider(config: {
           grant_type: "authorization_code",
         }),
         cache: "no-store",
+        signal: AbortSignal.timeout(GOOGLE_OAUTH_TIMEOUT_MS),
       });
-      const body = await response.json();
+      const body = await readGoogleJson(response);
       const scopes =
         typeof body.scope === "string" ? body.scope.split(/\s+/) : [];
       const account = grantedAccountFromIdToken(
@@ -215,10 +241,11 @@ export function createGoogleProvider(config: {
         method: "POST",
         body: new URLSearchParams({ token: refreshToken }),
         cache: "no-store",
+        signal: AbortSignal.timeout(GOOGLE_OAUTH_TIMEOUT_MS),
       });
       if (response.ok) return;
       if (response.status === 400) {
-        const body = await response.json();
+        const body = await readGoogleJson(response);
         if (body.error === "invalid_token") return;
       }
       throw new Error("Gmail revocation failed");
@@ -233,11 +260,12 @@ export function createGoogleProvider(config: {
           grant_type: "refresh_token",
         }),
         cache: "no-store",
+        signal: AbortSignal.timeout(GOOGLE_OAUTH_TIMEOUT_MS),
       });
-      const body = await response.json();
+      const body = await readGoogleJson(response);
       if (!response.ok) {
         throw new GoogleTokenError(
-          body?.error === "invalid_grant" ? "invalid_grant" : "token_failed",
+          body.error === "invalid_grant" ? "invalid_grant" : "token_failed",
         );
       }
       if (typeof body.access_token !== "string" || !body.access_token)
@@ -255,6 +283,7 @@ export function createGoogleProvider(config: {
           },
           body: JSON.stringify({ raw }),
           cache: "no-store",
+          signal: AbortSignal.timeout(GMAIL_SEND_TIMEOUT_MS),
         },
       );
       if (!response.ok) throw new GmailSendError(response.status);

@@ -1,6 +1,8 @@
 import type { SenderStore } from "./engine.ts";
 import { captureFailureRate } from "./sentry.ts";
 
+const STORE_TIMEOUT_MS = 10_000;
+
 export function createStore(
   url: string,
   secretKey: string,
@@ -18,6 +20,7 @@ export function createStore(
         "content-type": "application/json",
       },
       body: JSON.stringify(args),
+      signal: AbortSignal.timeout(STORE_TIMEOUT_MS),
     });
     if (!response.ok) {
       throw new Error(`Supabase RPC ${name} failed (${response.status})`);
@@ -35,6 +38,7 @@ export function createStore(
         "content-type": "application/json",
       },
       body: JSON.stringify(args),
+      signal: AbortSignal.timeout(STORE_TIMEOUT_MS),
     });
     if (!response.ok) {
       throw new Error(`Supabase RPC ${name} failed (${response.status})`);
@@ -119,6 +123,7 @@ export function createStore(
           failed_last_hour: input.failedLastHour,
           attempted_last_hour: input.attemptedLastHour,
         }),
+        signal: AbortSignal.timeout(STORE_TIMEOUT_MS),
       });
       if (!response.ok) {
         throw new Error(
