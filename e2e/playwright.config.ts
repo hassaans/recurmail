@@ -10,6 +10,7 @@ import {
 export default defineConfig({
   testDir: ".",
   testMatch: "**/*.spec.ts",
+  forbidOnly: Boolean(process.env.CI),
   fullyParallel: true,
   workers: 1,
   reporter: "list",
