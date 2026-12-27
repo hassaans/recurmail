@@ -9,7 +9,7 @@ export interface PublicConnection {
   user_id: string;
   google_email: string;
   is_workspace: boolean;
-  status: "connected" | "needs_reconnect" | "disconnected";
+  status: "connected" | "needs_reconnect";
   connected_at: string;
 }
 /**
