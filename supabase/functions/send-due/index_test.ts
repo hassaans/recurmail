@@ -913,6 +913,203 @@ Deno.test("post-send DB failure is logged and a later run reclaims without resen
   );
 });
 
+const INVALID_RULE = "FREQ=NOT_A_FREQUENCY";
+
+Deno.test("a stale claim with an invalid rule is paused after fresh schedules send", async () => {
+  const { envelope, key } = await nodeEncryptedToken();
+  const store = recordingStore([dueSchedule(envelope)]);
+  const calls: string[] = [];
+  store.claim = async (limit) => {
+    calls.push(`claim:${limit}`);
+    return [dueSchedule(envelope)];
+  };
+  store.reclaimStaleSending = async () => {
+    calls.push("reclaim");
+    return [
+      {
+        ...dueSchedule(envelope),
+        schedule_id: "stale-bad",
+        rrule: INVALID_RULE,
+      },
+      { ...dueSchedule(envelope), schedule_id: "stale-good" },
+    ];
+  };
+  store.complete = async (value) => {
+    calls.push(`complete:${value.scheduleId}`);
+    store.completed.push(value);
+  };
+  const result = await runSender(store, {
+    key,
+    clientId: "fake",
+    clientSecret: "fake",
+    appUrl: "https://recurmail.example.test",
+    send: async (schedule) => {
+      calls.push(`send:${(schedule as ClaimedSchedule).schedule_id}`);
+      return "fresh-message";
+    },
+  });
+  equal(
+    calls,
+    [
+      "claim:50",
+      "send:schedule-1",
+      "complete:schedule-1",
+      "reclaim",
+      "complete:stale-bad",
+      "complete:stale-good",
+    ],
+    "fresh work finishes before stale rules are evaluated",
+  );
+  equal(
+    store.completed,
+    [
+      {
+        scheduleId: "schedule-1",
+        scheduledFor: "2026-10-14T17:00:00.000Z",
+        status: "sent",
+        nextSendAt: "2026-10-15T17:00:00.000Z",
+        messageId: "fresh-message",
+      },
+      {
+        scheduleId: "stale-bad",
+        scheduledFor: "2026-10-14T17:00:00.000Z",
+        status: "failed",
+        nextSendAt: null,
+        errorCode: "invalid_rule",
+      },
+      {
+        scheduleId: "stale-good",
+        scheduledFor: "2026-10-14T17:00:00.000Z",
+        status: "failed",
+        nextSendAt: "2026-10-15T17:00:00.000Z",
+        errorCode: "claim_expired",
+      },
+    ],
+    "the bad stale rule is paused and the next stale claim still advances",
+  );
+  equal(
+    [result.claimed, result.sent, result.failed],
+    [3, 1, 2],
+    "run totals include recovered claims",
+  );
+});
+
+Deno.test("an invalid rule fails without sending and the rest of the batch sends", async () => {
+  const { envelope, key } = await nodeEncryptedToken();
+  for (const pauseFails of [false, true]) {
+    const store = recordingStore([
+      { ...dueSchedule(envelope), rrule: INVALID_RULE },
+      { ...dueSchedule(envelope), schedule_id: "schedule-2" },
+      { ...dueSchedule(envelope), schedule_id: "schedule-3" },
+    ]);
+    store.complete = async (value) => {
+      if (pauseFails && value.errorCode === "invalid_rule") {
+        throw new Error("database connection dropped");
+      }
+      store.completed.push(value);
+    };
+    const sentIds: string[] = [];
+    const result = await runSender(store, {
+      key,
+      clientId: "fake",
+      clientSecret: "fake",
+      appUrl: "https://recurmail.example.test",
+      send: async (schedule) => {
+        const id = (schedule as ClaimedSchedule).schedule_id;
+        sentIds.push(id);
+        return `message-${id}`;
+      },
+    });
+    equal(
+      sentIds,
+      ["schedule-2", "schedule-3"],
+      "only schedules with valid rules reach Gmail",
+    );
+    const sentRows = ["schedule-2", "schedule-3"].map((scheduleId) => ({
+      scheduleId,
+      scheduledFor: "2026-10-14T17:00:00.000Z",
+      status: "sent",
+      nextSendAt: "2026-10-15T17:00:00.000Z",
+      messageId: `message-${scheduleId}`,
+    }));
+    const pausedRow = {
+      scheduleId: "schedule-1",
+      scheduledFor: "2026-10-14T17:00:00.000Z",
+      status: "failed",
+      nextSendAt: null,
+      errorCode: "invalid_rule",
+    };
+    equal(
+      store.completed,
+      pauseFails ? sentRows : [pausedRow, ...sentRows],
+      "the bad rule is paused and the others complete",
+    );
+    equal(
+      store.failureLogs,
+      pauseFails
+        ? [
+            {
+              scheduleId: "schedule-1",
+              scheduledFor: "2026-10-14T17:00:00.000Z",
+              errorCode: "invalid_rule_store_failed",
+            },
+          ]
+        : [],
+      "a pause that cannot be stored is logged",
+    );
+    equal([result.sent, result.failed], [2, 1], "batch totals");
+  }
+});
+
+Deno.test("a heartbeat failure does not fail a successful run", async () => {
+  const { envelope, key } = await nodeEncryptedToken();
+  const store = recordingStore([dueSchedule(envelope)]);
+  let heartbeats = 0;
+  store.heartbeat = async () => {
+    heartbeats += 1;
+    throw new Error("heartbeat insert failed");
+  };
+  const result = await runSender(store, {
+    key,
+    clientId: "fake",
+    clientSecret: "fake",
+    appUrl: "https://recurmail.example.test",
+    send: async () => "accepted-message",
+  });
+  equal(heartbeats, 1, "heartbeat was attempted");
+  equal([result.sent, result.failed], [1, 0], "the send is still reported");
+});
+
+Deno.test("a heartbeat failure does not mask the error that ended the run", async () => {
+  const store = recordingStore([]);
+  store.claim = async () => {
+    throw new Error("claim failed");
+  };
+  let heartbeats = 0;
+  store.heartbeat = async () => {
+    heartbeats += 1;
+    throw new Error("heartbeat insert failed");
+  };
+  let caught: unknown;
+  try {
+    await runSender(store, {
+      key: "unused",
+      clientId: "fake",
+      clientSecret: "fake",
+      appUrl: "https://recurmail.example.test",
+      recordIdleRun: true,
+    });
+  } catch (error) {
+    caught = error;
+  }
+  equal(heartbeats, 1, "heartbeat was attempted");
+  equal(
+    caught instanceof Error ? caught.message : caught,
+    "claim failed",
+    "the primary error reaches the caller",
+  );
+});
+
 function noticeStore() {
   const store = recordingStore([]) as SenderStore & {
     claimReconnectNotices: (limit: number) => Promise<

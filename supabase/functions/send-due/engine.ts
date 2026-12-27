@@ -128,39 +128,36 @@ export async function runSender(
     }
   };
 
-  try {
+  const nextSendAtFor = (schedule: ClaimedSchedule): string | null =>
+    nextOccurrence(
+      schedule.rrule,
+      schedule.timezone,
+      new Date(schedule.scheduled_for),
+    )?.toISOString() ?? null;
+  // A null nextSendAt pauses the schedule, so a rule that cannot be evaluated
+  // leaves `sending` instead of being reclaimed on every run.
+  const pauseInvalidRule = async (schedule: ClaimedSchedule): Promise<void> => {
+    failed += 1;
+    console.error("sender schedule rule could not be evaluated", {
+      scheduleId: schedule.schedule_id,
+      errorCode: "invalid_rule",
+    });
     try {
-      recovered = await store.reclaimStaleSending("10 minutes");
-    } catch {
-      console.error("sender stale-claim recovery failed", {
-        errorCode: "stale_recovery_store_failed",
+      await store.complete({
+        scheduleId: schedule.schedule_id,
+        scheduledFor: schedule.scheduled_for,
+        status: "failed",
+        nextSendAt: null,
+        errorCode: "invalid_rule",
       });
+    } catch {
+      await logStoreFailure(schedule, "invalid_rule_store_failed");
     }
+  };
 
-    for (const schedule of recovered) {
-      try {
-        const next = nextOccurrence(
-          schedule.rrule,
-          schedule.timezone,
-          new Date(schedule.scheduled_for),
-        );
-        await store.complete({
-          scheduleId: schedule.schedule_id,
-          scheduledFor: schedule.scheduled_for,
-          status: "failed",
-          nextSendAt: next?.toISOString() ?? null,
-          errorCode: "claim_expired",
-        });
-        failed += 1;
-      } catch {
-        failed += 1;
-        await logStoreFailure(schedule, "claim_expired_store_failed");
-      }
-    }
-
+  try {
     schedules = await store.claim(50);
     for (const schedule of schedules) {
-      const scheduledFor = new Date(schedule.scheduled_for);
       if (reconnectConnections.has(schedule.gmail_connection_id)) {
         try {
           await store.reconnect({
@@ -178,6 +175,16 @@ export async function runSender(
         continue;
       }
 
+      // Evaluate the rule before sending: a bad rule must not send an email
+      // whose outcome cannot be recorded.
+      let nextSendAt: string | null;
+      try {
+        nextSendAt = nextSendAtFor(schedule);
+      } catch {
+        await pauseInvalidRule(schedule);
+        continue;
+      }
+
       try {
         const refreshToken = await decryptRefreshToken(
           schedule.encrypted_refresh_token,
@@ -189,17 +196,12 @@ export async function runSender(
           clientSecret: config.clientSecret,
           ...(config.fetcher ? { fetcher: config.fetcher } : {}),
         });
-        const next = nextOccurrence(
-          schedule.rrule,
-          schedule.timezone,
-          scheduledFor,
-        );
         try {
           await store.complete({
             scheduleId: schedule.schedule_id,
             scheduledFor: schedule.scheduled_for,
             status: "sent",
-            nextSendAt: next?.toISOString() ?? null,
+            nextSendAt,
             messageId,
           });
           sent += 1;
@@ -246,17 +248,12 @@ export async function runSender(
         }
 
         const code = errorCodeFor(error);
-        const next = nextOccurrence(
-          schedule.rrule,
-          schedule.timezone,
-          scheduledFor,
-        );
         try {
           await store.complete({
             scheduleId: schedule.schedule_id,
             scheduledFor: schedule.scheduled_for,
             status: "failed",
-            nextSendAt: next?.toISOString() ?? null,
+            nextSendAt,
             errorCode: code,
           });
         } catch {
@@ -337,6 +334,39 @@ export async function runSender(
         }
       }
     }
+
+    // Recovery runs last. A stale rule can be slow enough to exhaust the
+    // worker's CPU limit, which no try/catch can contain, so new sends and
+    // reconnect notices must already be done.
+    try {
+      recovered = await store.reclaimStaleSending("10 minutes");
+    } catch {
+      console.error("sender stale-claim recovery failed", {
+        errorCode: "stale_recovery_store_failed",
+      });
+    }
+    for (const schedule of recovered) {
+      let nextSendAt: string | null;
+      try {
+        nextSendAt = nextSendAtFor(schedule);
+      } catch {
+        await pauseInvalidRule(schedule);
+        continue;
+      }
+      failed += 1;
+      try {
+        await store.complete({
+          scheduleId: schedule.schedule_id,
+          scheduledFor: schedule.scheduled_for,
+          status: "failed",
+          nextSendAt,
+          errorCode: "claim_expired",
+        });
+      } catch {
+        await logStoreFailure(schedule, "claim_expired_store_failed");
+      }
+    }
+
     return {
       claimed: schedules.length + recovered.length,
       sent,
@@ -366,21 +396,31 @@ export async function runSender(
       noticesSent === 0 &&
       noticesFailed === 0;
     // Runs that claimed nothing and sent no notices leave no row behind.
-    if (!idle || config.recordIdleRun)
-      await store.heartbeat({
-        id: crypto.randomUUID(),
-        startedAt: startedAt.toISOString(),
-        finishedAt: finishedAt.toISOString(),
-        claimed: schedules.length + recovered.length,
-        sent,
-        failed,
-        deferred,
-        noticesSent,
-        noticesFailed,
-        failureRateLastHour: failureMetrics?.rate ?? null,
-        failedLastHour: failureMetrics?.failed ?? null,
-        attemptedLastHour: failureMetrics?.attempted ?? null,
-      });
+    if (!idle || config.recordIdleRun) {
+      // Throwing from `finally` would fail a good run or replace the error
+      // that ended a bad one.
+      try {
+        await store.heartbeat({
+          id: crypto.randomUUID(),
+          startedAt: startedAt.toISOString(),
+          finishedAt: finishedAt.toISOString(),
+          claimed: schedules.length + recovered.length,
+          sent,
+          failed,
+          deferred,
+          noticesSent,
+          noticesFailed,
+          failureRateLastHour: failureMetrics?.rate ?? null,
+          failedLastHour: failureMetrics?.failed ?? null,
+          attemptedLastHour: failureMetrics?.attempted ?? null,
+        });
+      } catch (error) {
+        console.error("sender heartbeat failed", {
+          errorCode: "heartbeat_store_failed",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 }
 
