@@ -7,9 +7,10 @@ import {
   type ConnectionStore,
   isConnectionId,
   MAX_GMAIL_CONNECTIONS,
+  mayRevokeGrant,
 } from "./connections";
 import { decryptRefreshToken, encryptRefreshToken } from "./crypto";
-import type { GoogleProvider } from "./google";
+import type { GoogleProvider, GrantedAccount } from "./google";
 import { cookieHeader, readCookie, redirectResponse, sameOrigin } from "./http";
 import type { SignedInUser } from "./supabase-auth";
 
@@ -133,8 +134,7 @@ export function createGmailHandlers(config: {
       }
     },
     async callback(request: Request): Promise<Response> {
-      let token: string | undefined;
-      let email: string | undefined;
+      let granted: GrantedAccount | undefined;
       // Kept outside the try so a failure after sign-in is checked is still
       // recorded against the account.
       let user: SignedInUser | undefined;
@@ -174,13 +174,11 @@ export function createGmailHandlers(config: {
         }
         const code = params.get("code");
         if (!code) return clearState(result("failed"));
-        const granted = await config.google.exchangeCode(
+        granted = await config.google.exchangeCode(
           code,
           callbackUri,
           saved.verifier,
         );
-        token = granted.refreshToken;
-        email = granted.email;
         // The account comes from the ID token Google returned with the grant,
         // so a user who picked a different account than the one hinted gets
         // that account connected, and the notice names it. Its stable id keys
@@ -191,7 +189,7 @@ export function createGmailHandlers(config: {
           google_email: granted.email,
           is_workspace: granted.isWorkspace,
           encrypted_refresh_token: encryptRefreshToken(
-            token,
+            granted.refreshToken,
             config.key,
             identity.user.id,
           ),
@@ -220,16 +218,30 @@ export function createGmailHandlers(config: {
           userEmail: user?.email ?? null,
           properties: { reason: status },
         });
-        // A grant that could not be persisted must not remain active at Google.
-        if (token) {
-          try {
-            await config.google.revoke(token);
-          } catch {
-            console.error("[ERROR] gmail_compensating_revocation_failed");
+        // A grant that could not be persisted must not remain active at
+        // Google, unless a stored connection depends on it: a reconnect that
+        // failed to save leaves the old token in place, and it still works.
+        if (granted) {
+          const { refreshToken, sub, email } = granted;
+          const unused = await mayRevokeGrant(() =>
+            config.store.isGoogleAccountStored({
+              google_sub: sub,
+              google_email: email,
+            }),
+          );
+          if (unused) {
+            try {
+              await config.google.revoke(refreshToken);
+            } catch {
+              console.error("[ERROR] gmail_compensating_revocation_failed");
+            }
           }
         }
         return clearState(
-          result(status, status === "address_in_use" ? email : undefined),
+          result(
+            status,
+            status === "address_in_use" ? granted?.email : undefined,
+          ),
         );
       }
     },
@@ -238,26 +250,36 @@ export function createGmailHandlers(config: {
       try {
         const identity = await config.authenticate(request);
         if (!identity) return signIn();
+        const userId = identity.user.id;
         const id = new URL(request.url).searchParams.get("id") ?? "";
         if (!isConnectionId(id)) return result("disconnect_failed");
         // Pause first so a revocation outage cannot leave future sends active.
-        await config.store.pauseSchedules(identity.user.id, id);
-        const credential = await config.store.readCredential(
-          identity.user.id,
-          id,
-        );
+        await config.store.pauseSchedules(userId, id);
+        const credential = await config.store.readCredential(userId, id);
         // Already gone: a repeated submit has nothing left to revoke.
         if (!credential) return result("disconnected");
-        await config.google.revoke(
-          decryptRefreshToken(
-            credential.encrypted_refresh_token,
-            config.key,
-            identity.user.id,
-          ),
+        const token = decryptRefreshToken(
+          credential.encrypted_refresh_token,
+          config.key,
+          userId,
         );
-        await config.store.delete(identity.user.id, id);
+        // Another user can have connected the same Google account. Revoking
+        // would end their connection too, so only this row is removed.
+        const unshared = await mayRevokeGrant(async () => {
+          const accounts = await config.store.readGoogleAccounts(userId);
+          const account = accounts.find((row) => row.id === id.toLowerCase());
+          return config.store.isGoogleAccountStored(
+            account ?? {
+              google_sub: null,
+              google_email: credential.google_email,
+            },
+            userId,
+          );
+        });
+        if (unshared) await config.google.revoke(token);
+        await config.store.delete(userId, id);
         await track(request, "gmail_disconnected", {
-          userId: identity.user.id,
+          userId,
           userEmail: identity.user.email,
         });
         return clearState(result("disconnected", credential.google_email));

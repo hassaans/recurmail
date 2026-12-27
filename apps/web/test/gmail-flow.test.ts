@@ -4,6 +4,7 @@ import {
   ConnectionAddressConflictError,
   ConnectionLimitError,
   type ConnectionStore,
+  createConnectionStore,
   MAX_GMAIL_CONNECTIONS,
   type StoredConnection,
 } from "../lib/connections";
@@ -80,6 +81,20 @@ function fixture() {
     }),
     readEncryptedTokens: vi.fn(async (userId) =>
       own(userId).map((connection) => connection.encrypted_refresh_token),
+    ),
+    readGoogleAccounts: vi.fn(async (userId) =>
+      own(userId).map(({ id, google_email, google_sub }) => ({
+        id,
+        google_email,
+        google_sub,
+      })),
+    ),
+    isGoogleAccountStored: vi.fn(async (account, exceptUserId) =>
+      connections.some(
+        (connection) =>
+          connection.user_id !== exceptUserId &&
+          connection.google_sub === account.google_sub,
+      ),
     ),
     save: vi.fn(async (row) => {
       // The same rules as the real store: the account id names the row, and
@@ -186,6 +201,19 @@ function fixture() {
     connections,
     connection: (id = ids.personal) =>
       connections.find((connection) => connection.id === id) ?? null,
+    // Another RecurMail user who connected the same Google account.
+    shareWithOther(email = owner.email) {
+      connections.push({
+        id: randomUUID(),
+        user_id: "other",
+        google_sub: subFor(email),
+        google_email: email,
+        is_workspace: false,
+        encrypted_refresh_token: encryptRefreshToken("other", key, "other"),
+        status: "connected",
+        connected_at: new Date(0).toISOString(),
+      });
+    },
     // Marks a saved account the way the sender does after an invalid_grant.
     needsReconnect(id = ids.personal) {
       const connection = connections.find((row) => row.id === id);
@@ -797,5 +825,229 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toMatch(
       /fake-secret|fake-gmail-refresh|owner@gmail.com/,
     );
+  });
+
+  describe("a grant that a stored connection depends on", () => {
+    const failReconnect = async (f: ReturnType<typeof fixture>) => {
+      const { cookie, state } = await f.start(ids.personal);
+      vi.mocked(f.store.save).mockRejectedValueOnce(new Error("fake-secret"));
+      f.google.exchangeCode.mockResolvedValueOnce(
+        f.granted(owner.email, "fake-refresh-2"),
+      );
+      return f.handlers.callback(
+        request(`/api/gmail/callback?state=${state}&code=code`, cookie),
+      );
+    };
+    const disconnect = (f: ReturnType<typeof fixture>) =>
+      f.handlers.disconnect(
+        request(`/api/gmail/disconnect?id=${ids.personal}`, undefined, "POST"),
+      );
+
+    it("is not revoked when a reconnect fails to save", async () => {
+      const f = fixture();
+      await f.connect(owner.email);
+      const response = await failReconnect(f);
+      expect(response.headers.get("location")).toBe(
+        `${origin}/dashboard?gmail=failed`,
+      );
+      expect(f.google.revoke).not.toHaveBeenCalled();
+      expect(
+        decryptRefreshToken(
+          f.connection()?.encrypted_refresh_token ?? "",
+          key,
+          owner.id,
+        ),
+      ).toBe("fake-gmail-refresh");
+    });
+
+    it("is revoked when a save fails and no connection holds the account", async () => {
+      const f = fixture();
+      await f.connect(work);
+      await failReconnect(f);
+      expect(f.store.isGoogleAccountStored).toHaveBeenCalledWith({
+        google_sub: f.subFor(owner.email),
+        google_email: owner.email,
+      });
+      expect(f.google.revoke).toHaveBeenCalledExactlyOnceWith("fake-refresh-2");
+    });
+
+    it("is not revoked when a save fails and only another user holds the account", async () => {
+      const f = fixture();
+      f.shareWithOther();
+      await failReconnect(f);
+      expect(f.google.revoke).not.toHaveBeenCalled();
+    });
+
+    it("is not revoked when the lookup fails too", async () => {
+      const f = fixture();
+      vi.mocked(f.store.isGoogleAccountStored).mockRejectedValue(
+        new Error("fake-secret"),
+      );
+      const response = await failReconnect(f);
+      expect(response.headers.get("location")).toBe(
+        `${origin}/dashboard?gmail=failed`,
+      );
+      expect(f.google.revoke).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith(
+        "[ERROR] google_shared_account_lookup_failed",
+      );
+    });
+
+    it("survives one user's disconnect while another user shares the account", async () => {
+      const f = fixture();
+      await f.connect(owner.email);
+      f.shareWithOther();
+      const response = await disconnect(f);
+      expect(response.headers.get("location")).toBe(
+        `${origin}/dashboard?gmail=disconnected&email=owner%40gmail.com`,
+      );
+      expect(f.google.revoke).not.toHaveBeenCalled();
+      expect(f.connections.map((row) => row.user_id)).toEqual(["other"]);
+      expect(f.schedules[0].status).toBe("paused");
+    });
+
+    it("is revoked on disconnect when other users hold only other accounts", async () => {
+      const f = fixture();
+      await f.connect(owner.email);
+      f.shareWithOther(work);
+      await disconnect(f);
+      expect(f.google.revoke).toHaveBeenCalledExactlyOnceWith(
+        "fake-gmail-refresh",
+      );
+    });
+
+    it.each(["readGoogleAccounts", "isGoogleAccountStored"] as const)(
+      "is not revoked on disconnect when %s fails, and the row still goes",
+      async (method) => {
+        const f = fixture();
+        await f.connect(owner.email);
+        vi.mocked(f.store[method]).mockRejectedValue(new Error("fake-secret"));
+        const response = await disconnect(f);
+        expect(response.headers.get("location")).toBe(
+          `${origin}/dashboard?gmail=disconnected&email=owner%40gmail.com`,
+        );
+        expect(f.google.revoke).not.toHaveBeenCalled();
+        expect(f.connections).toEqual([]);
+        expect(console.error).toHaveBeenCalledWith(
+          "[ERROR] google_shared_account_lookup_failed",
+        );
+      },
+    );
+  });
+});
+
+describe("connection store queries behind the Gmail flow", () => {
+  const store = (fetcher: typeof fetch) =>
+    createConnectionStore({
+      url: "https://db.test",
+      publishableKey: "fake-publishable",
+      secretKey: "fake-secret",
+      fetcher,
+    });
+  const row: StoredConnection = {
+    user_id: owner.id,
+    google_sub: "sub-1",
+    google_email: owner.email,
+    is_workspace: false,
+    encrypted_refresh_token: "v1.encrypted",
+    status: "connected",
+    connected_at: "2026-10-14",
+  };
+  // PostgREST's answer when the cap trigger refuses an insert, as recorded by
+  // supabase/tests/store-contract.mjs.
+  const capRefusal = () =>
+    Response.json(
+      {
+        code: "23514",
+        details: null,
+        hint: null,
+        message: "A user can connect at most 10 Gmail accounts",
+      },
+      { status: 400 },
+    );
+
+  it("reports the limit when the database cap refuses the insert with a 400", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(capRefusal())
+      .mockResolvedValueOnce(Response.json([]));
+    await expect(store(fetcher).save(row)).rejects.toBeInstanceOf(
+      ConnectionLimitError,
+    );
+  });
+
+  it("updates the row instead when the same account took the last slot", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(capRefusal())
+      .mockResolvedValueOnce(
+        Response.json([
+          {
+            id: ids.personal,
+            google_email: owner.email,
+            google_sub: "sub-1",
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await store(fetcher).save(row);
+    const [url, init] = fetcher.mock.calls[3];
+    expect(init.method).toBe("PATCH");
+    expect(new URL(url).searchParams.get("id")).toBe(`eq.${ids.personal}`);
+  });
+
+  it.each([
+    [400, "22P02"],
+    [500, "23514"],
+  ])(
+    "does not mistake a %i with code %s for the limit",
+    async (status, code) => {
+      const fetcher = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json([]))
+        .mockResolvedValueOnce(Response.json({ code }, { status }));
+      await expect(store(fetcher).save(row)).rejects.toThrow(
+        "Connection storage failed",
+      );
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("looks a Google account up across users with the service key, by id or by the address of a row without one", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json([{ id: ids.work }]))
+      .mockResolvedValueOnce(Response.json([]));
+    const connections = store(fetcher);
+    expect(
+      await connections.isGoogleAccountStored(
+        { google_sub: 'a",b\\', google_email: owner.email },
+        owner.id,
+      ),
+    ).toBe(true);
+    expect(
+      await connections.isGoogleAccountStored({
+        google_sub: null,
+        google_email: owner.email,
+      }),
+    ).toBe(false);
+    const query = (call: number) =>
+      Object.fromEntries(new URL(fetcher.mock.calls[call][0]).searchParams);
+    expect(query(0)).toEqual({
+      select: "id",
+      or: '(google_sub.eq."a\\",b\\\\",and(google_sub.is.null,google_email.ilike."owner@gmail.com"))',
+      user_id: "neq.owner",
+      limit: "1",
+    });
+    expect(query(1)).toEqual({
+      select: "id",
+      or: '(google_email.ilike."owner@gmail.com")',
+      limit: "1",
+    });
+    expect(fetcher.mock.calls[0][1].headers).toMatchObject({
+      apikey: "fake-secret",
+    });
   });
 });

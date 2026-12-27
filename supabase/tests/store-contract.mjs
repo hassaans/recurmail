@@ -525,11 +525,7 @@ describe("the ten-account cap", () => {
     );
   });
 
-  // Audit F12: the store recovers only from 409, so this 400 becomes a generic
-  // failure and the user is not told about the limit.
-  test("the race loser is told about the limit", {
-    todo: "Wave 3: connections.ts must map 23514 (400) to ConnectionLimitError",
-  }, () => {
+  test("the race loser is told about the limit", () => {
     assert.ok(
       raceError instanceof ConnectionLimitError,
       `expected ConnectionLimitError, got: ${raceError?.message}`,
