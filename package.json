@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "packageManager": "pnpm@10.18.3",
   "engines": {
-    "node": ">=20.9"
+    "node": ">=22.12"
   },
   "scripts": {
     "typecheck": "turbo run typecheck",
