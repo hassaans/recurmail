@@ -3,7 +3,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { type ServerAnalytics, tokenIdentity } from "./analytics-server";
 import { decryptRefreshToken, encryptRefreshToken } from "./crypto";
 import { cookieHeader, readCookie, redirectResponse, sameOrigin } from "./http";
-import type { Session, SignedInUser } from "./supabase-auth";
+import {
+  AuthUnavailableError,
+  type Session,
+  type SignedInUser,
+} from "./supabase-auth";
 
 const stateCookie = "rm_auth_state";
 export const SESSION_COOKIE = "rm_session";
@@ -30,6 +34,21 @@ interface GoogleSignIn {
     verifier: string,
   ): Promise<string>;
 }
+
+const unavailablePage = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign-in is briefly unavailable | RecurMail</title>
+</head>
+<body>
+<h1>Sign-in is briefly unavailable</h1>
+<p>We couldn't renew your session just now. You haven't been signed out.</p>
+<p><a href="/dashboard">Try again</a></p>
+</body>
+</html>
+`;
 
 export function sessionCookie(
   session: Session,
@@ -80,6 +99,19 @@ export function createAuthHandlers(config: {
   function failure() {
     return redirectResponse(config.origin, "/dashboard?auth=failed");
   }
+  // The dashboard sends every expired session to /auth/refresh, so redirecting
+  // back there with the old cookie still set would loop until Auth recovers.
+  function unavailable() {
+    return new Response(unavailablePage, {
+      status: 503,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "Retry-After": "30",
+      },
+    });
+  }
   // A sign-in is a sign-up when the user has no attribution row yet and
   // Supabase created the account moments ago. Users from before analytics
   // existed get an attribution row dated from their creation, but no
@@ -105,6 +137,17 @@ export function createAuthHandlers(config: {
       cookieHeader(stateCookie, "", config.origin, 0),
     );
     return response;
+  }
+  // A successful refresh has already used up the old refresh token, so the new
+  // session is dropped only when Auth says it is no good. If Auth cannot
+  // answer, the dashboard checks the user again on the next request.
+  async function rejected(session: Session): Promise<boolean> {
+    try {
+      return !(await config.auth.getUser(session.accessToken));
+    } catch {
+      console.error("[ERROR] auth_refresh_user_check_failed");
+      return false;
+    }
   }
   return {
     async signin(): Promise<Response> {
@@ -193,16 +236,16 @@ export function createAuthHandlers(config: {
         const session = readSession(request, config.key);
         if (!session) throw new Error("Sign-in required");
         const refreshed = await config.auth.refresh(session.refreshToken);
-        if (!(await config.auth.getUser(refreshed.accessToken)))
-          throw new Error("Sign-in required");
+        if (await rejected(refreshed)) throw new Error("Sign-in required");
         const response = redirectResponse(config.origin, "/dashboard");
         response.headers.append(
           "Set-Cookie",
           sessionCookie(refreshed, config.key, config.origin),
         );
         return response;
-      } catch {
+      } catch (error) {
         console.error("[ERROR] auth_refresh_failed");
+        if (error instanceof AuthUnavailableError) return unavailable();
         const response = failure();
         response.headers.append(
           "Set-Cookie",

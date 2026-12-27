@@ -38,9 +38,19 @@ export function createSupabaseAdmin(config: {
   };
 }
 
+/**
+ * Supabase Auth could not answer: a network failure, a 429, a 5xx or a reply
+ * that makes no sense. It says nothing about the credentials that were sent,
+ * so nobody should be signed out because of it.
+ */
+export class AuthUnavailableError extends Error {
+  override name = "AuthUnavailableError";
+}
+
 export interface SupabaseAuth {
   exchangeIdToken(idToken: string, nonce: string): Promise<Session>;
   refresh(refreshToken: string): Promise<Session>;
+  /** Null when Auth rejects the token; throws when Auth could not answer. */
   getUser(accessToken: string): Promise<SignedInUser | null>;
 }
 
@@ -52,30 +62,49 @@ export function createSupabaseAuth(config: {
 }): SupabaseAuth {
   const fetcher = config.fetcher ?? fetch;
   const now = config.now ?? Date.now;
-  async function token(grant: string, body: object): Promise<Session> {
-    const response = await fetcher(
-      `${config.url}/auth/v1/token?grant_type=${grant}`,
-      {
-        method: "POST",
-        headers: {
-          apikey: config.publishableKey,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(body),
+  // Upstream errors are replaced, never wrapped: they can quote the request.
+  async function send(path: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetcher(`${config.url}/auth/v1${path}`, {
+        ...init,
         cache: "no-store",
+      });
+    } catch {
+      throw new AuthUnavailableError("Auth is unreachable");
+    }
+  }
+  async function readObject(
+    response: Response,
+  ): Promise<Record<string, unknown>> {
+    const data: unknown = await response.json().catch(() => null);
+    if (!data || typeof data !== "object")
+      throw new AuthUnavailableError("Auth sent an unreadable reply");
+    return data as Record<string, unknown>;
+  }
+  async function token(grant: string, body: object): Promise<Session> {
+    const response = await send(`/token?grant_type=${grant}`, {
+      method: "POST",
+      headers: {
+        apikey: config.publishableKey,
+        "Content-Type": "application/json",
       },
-    );
-    const data = await response.json();
+      body: JSON.stringify(body),
+    });
+    // Only these say the credential itself was refused.
+    if ([400, 401, 403].includes(response.status))
+      throw new Error("Sign-in failed");
+    if (!response.ok) throw new AuthUnavailableError("Sign-in failed");
+    const data = await readObject(response);
     if (
-      !response.ok ||
       typeof data.access_token !== "string" ||
       !data.access_token ||
       typeof data.refresh_token !== "string" ||
       !data.refresh_token ||
+      typeof data.expires_in !== "number" ||
       !Number.isFinite(data.expires_in) ||
       data.expires_in <= 0
     )
-      throw new Error("Sign-in failed");
+      throw new AuthUnavailableError("Sign-in failed");
     // Never put Google's provider tokens in the Supabase session cookie.
     return {
       accessToken: data.access_token,
@@ -89,15 +118,16 @@ export function createSupabaseAuth(config: {
     refresh: (refreshToken) =>
       token("refresh_token", { refresh_token: refreshToken }),
     async getUser(accessToken) {
-      const response = await fetcher(`${config.url}/auth/v1/user`, {
+      const response = await send("/user", {
         headers: {
           apikey: config.publishableKey,
           Authorization: `Bearer ${accessToken}`,
         },
-        cache: "no-store",
       });
-      if (!response.ok) return null;
-      const data = await response.json();
+      if (response.status === 401 || response.status === 403) return null;
+      if (!response.ok)
+        throw new AuthUnavailableError("Auth could not check the user");
+      const data = await readObject(response);
       if (
         typeof data.id !== "string" ||
         !data.id ||

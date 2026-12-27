@@ -61,6 +61,8 @@ export type EventProperties = Record<string, string | number | boolean>;
 const MAX_PROPERTIES = 12;
 const PROPERTY_KEY = /^[a-z][a-z0-9_]{0,31}$/;
 const MAX_PROPERTY_LENGTH = 200;
+/** The cap on the `properties` column, in pg_column_size bytes (0012_analytics.sql). */
+const MAX_PROPERTIES_BYTES = 2048;
 export const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -107,9 +109,28 @@ export function countryOrNull(value: string | null | undefined): string | null {
 }
 
 /**
- * Properties as a small flat object, or null when the shape is wrong. A
- * wrong shape rejects the whole event: the browser code never sends one, so
- * it is a sign of something other than our page talking to the route.
+ * What pg_column_size reports for a flat jsonb object: an 8-byte header, then
+ * 4 bytes for each key and each value on top of their contents. Strings are
+ * stored as plain UTF-8 and booleans take no more room. A number takes at most
+ * 21 bytes with its padding, so 24 never counts one too small. This is not the
+ * length of the JSON text, which is 8 bytes shorter for plain strings.
+ */
+function storedBytes(properties: EventProperties): number {
+  const encoder = new TextEncoder();
+  let size = 8;
+  for (const [key, value] of Object.entries(properties)) {
+    size += 8 + encoder.encode(key).length;
+    if (typeof value === "string") size += encoder.encode(value).length;
+    else if (typeof value === "number") size += 24;
+  }
+  return size;
+}
+
+/**
+ * Properties as a small flat object, or null when the shape is wrong or the
+ * database would refuse to store it. Either rejects the whole event: the
+ * browser code never sends one, so it is a sign of something other than our
+ * page talking to the route.
  */
 export function cleanProperties(value: unknown): EventProperties | null {
   if (value === undefined) return {};
@@ -125,10 +146,12 @@ export function cleanProperties(value: unknown): EventProperties | null {
     else if (typeof raw === "string") {
       if (raw.length > MAX_PROPERTY_LENGTH || stripControl(raw) !== raw)
         return null;
+      // Half of a surrogate pair is not valid text in a jsonb value.
+      if (/\p{Surrogate}/u.test(raw)) return null;
       properties[key] = raw;
     } else return null;
   }
-  return properties;
+  return storedBytes(properties) > MAX_PROPERTIES_BYTES ? null : properties;
 }
 
 /**
