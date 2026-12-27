@@ -35,7 +35,7 @@ function entryStatus(status: SendHistoryRow["status"]) {
   return { label: "Skipped", className: controls.pillMuted };
 }
 
-export function reasonFor(entry: SendHistoryRow): string | null {
+function reasonFor(entry: SendHistoryRow): string | null {
   if (entry.status === "deferred") {
     return entry.error_code === "gmail_quota_deferred"
       ? "Gmail daily sending limit reached. This email will be tried again later."

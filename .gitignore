@@ -6,6 +6,9 @@ coverage/
 playwright-report/
 test-results/
 *.tsbuildinfo
+next-env.d.ts
+__pycache__/
+*.pyc
 .env
 .env.*
 !.env.example

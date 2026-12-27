@@ -69,7 +69,7 @@ export type GuideDefinition = GuideSummary & {
   relatedSlugs: string[];
 };
 
-export const EXISTING_GUIDE_SUMMARIES: GuideSummary[] = [
+const EXISTING_GUIDE_SUMMARIES: GuideSummary[] = [
   {
     slug: "recurring-email-gmail",
     category: "Getting started",

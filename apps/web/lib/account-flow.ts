@@ -64,8 +64,10 @@ export function createAccountHandler(config: {
         }
       }
       await config.admin.deleteUser(identity.user.id);
-      // Deleting the user removes their analytics rows with them, so this
-      // event is kept against the browser only.
+      // Deleting the user does not delete their analytics events: the foreign
+      // key is `on delete set null` (0012_analytics.sql), so past events lose
+      // the user id but keep the email snapshot. This event is recorded after
+      // the user is gone, so it carries neither.
       await config.analytics?.track(request, "account_deleted", {
         properties: { account_count: encrypted.length },
       });
