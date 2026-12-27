@@ -19,7 +19,7 @@ import controls from "./controls.module.css";
 import styles from "./ScheduleList.module.css";
 import Toast, { type ToastMessage } from "./Toast";
 
-export type ScheduleListProps = {
+type ScheduleListProps = {
   initialSchedules: ScheduleSummary[];
   /** Every Gmail account the user has connected. */
   accounts: SenderAccount[];

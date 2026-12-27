@@ -172,26 +172,14 @@
   margin-bottom: 0;
 }
 
-.notice,
-.warning,
 .error {
   margin: 0 0 20px;
   padding: 14px 18px;
-  border: 1px solid var(--rm-line);
+  border: 1px solid #f3c1c3;
   border-radius: var(--rm-radius-sm);
-  background: var(--rm-paper);
-  color: var(--rm-ink-2);
-  font-size: 15px;
-}
-.warning {
-  background: var(--rm-warn-bg);
-  border-color: var(--rm-warn-line);
-  color: var(--rm-warn-ink);
-}
-.error {
   background: var(--rm-danger-soft);
-  border-color: #f3c1c3;
   color: var(--rm-danger-ink);
+  font-size: 15px;
 }
 
 .srOnly {

@@ -1,5 +1,3 @@
-export const packageName = "@recurmail/core";
-
 export type {
   AccountType,
   DailyLimitResult,

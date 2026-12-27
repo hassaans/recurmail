@@ -1,4 +1,7 @@
-// Run directly with Node's TypeScript support or `deno run --no-lock`.
+// Run by hand from the repo root, after `pnpm install`; Vitest does not pick it up:
+//   node --experimental-strip-types packages/core/test/runtime-smoke.ts
+//   deno run --no-lock packages/core/test/runtime-smoke.ts
+// Node 22.18 and later strip types by default and do not need the flag.
 // This deliberately imports the public source entry without a bundler resolver.
 import {
   buildMime,

@@ -11,11 +11,6 @@
   font: 800 clamp(30px, 4.5vw, 40px) / 1.1 var(--rm-font-display);
   letter-spacing: -0.03em;
 }
-.lede {
-  margin: 8px 0 0;
-  max-width: 560px;
-  color: var(--rm-ink-2);
-}
 .headerActions {
   display: grid;
   justify-items: end;
@@ -34,38 +29,11 @@
   gap: 16px;
 }
 
-/* Gmail connection card */
-.connection h2 {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.from {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin: 0 0 10px;
-  font-size: 15px;
-}
-.dot {
-  flex: none;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--rm-teal);
-  transform: translateY(-1px);
-}
+/* Connected Gmail address */
 .email {
   color: var(--rm-ink);
   font-weight: 600;
   overflow-wrap: anywhere;
-}
-.connectionFooter {
-  display: flex;
-  justify-content: flex-start;
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px dashed var(--rm-line);
 }
 
 /* Reconnect banner */
@@ -95,19 +63,6 @@
   font: 800 18px / 1.2 var(--rm-font-display);
 }
 .banner form {
-  margin: 0;
-}
-.reconnectMeta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  margin: 10px 4px 0;
-  color: var(--rm-muted);
-  font-size: 14px;
-}
-.reconnectMeta p {
   margin: 0;
 }
 
