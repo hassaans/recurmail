@@ -98,3 +98,50 @@ Deno.test("reconnect RPC names the schedule, owner and connection", async () => 
     "mark_gmail_reconnect_needed receives every per-connection argument",
   );
 });
+
+Deno.test("every store request carries a 10 second timeout signal", async () => {
+  const signals: unknown[] = [];
+  const timeouts: number[] = [];
+  const realTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = (milliseconds: number) => {
+    timeouts.push(milliseconds);
+    return new AbortController().signal;
+  };
+  try {
+    const store = createStore(
+      "https://db.example.test",
+      "service-key",
+      async (_input, init) => {
+        signals.push(init?.signal);
+        return Response.json([]);
+      },
+    );
+    await store.claim(1);
+    await store.markReconnectNoticeSent("notice-1");
+    await store.heartbeat({
+      id: "run-1",
+      startedAt: "2026-10-14T17:00:00.000Z",
+      finishedAt: "2026-10-14T17:00:01.000Z",
+      claimed: 0,
+      sent: 0,
+      failed: 0,
+      deferred: 0,
+      noticesSent: 0,
+      noticesFailed: 0,
+      failureRateLastHour: 0,
+      failedLastHour: 0,
+      attemptedLastHour: 0,
+    });
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
+  assert(
+    signals.length === 3 &&
+      signals.every((signal) => signal instanceof AbortSignal),
+    "the data RPC, void RPC and heartbeat insert all pass a signal",
+  );
+  assert(
+    timeouts.join(",") === "10000,10000,10000",
+    "each request gets its own 10 second timeout",
+  );
+});

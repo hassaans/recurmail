@@ -1,5 +1,8 @@
 import { buildMime } from "@recurmail/core";
 
+const OAUTH_TIMEOUT_MS = 10_000;
+const SEND_TIMEOUT_MS = 15_000;
+
 export class GmailError extends Error {
   constructor(
     readonly code: string,
@@ -27,6 +30,13 @@ export async function sendSchedule(
   config: { clientId: string; clientSecret: string; fetcher?: typeof fetch },
 ): Promise<string> {
   const fetcher = config.fetcher ?? fetch;
+  const oauthTransportError = (error: unknown): never => {
+    throw new GmailError(
+      "oauth_transport_error",
+      "known",
+      error instanceof Error ? error.message : "OAuth transport error",
+    );
+  };
   const tokenResponse = await fetcher("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -36,18 +46,16 @@ export async function sendSchedule(
       refresh_token: refreshToken,
       grant_type: "refresh_token",
     }),
-  }).catch((error: unknown) => {
-    throw new GmailError(
-      "oauth_transport_error",
-      "known",
-      error instanceof Error ? error.message : "OAuth transport error",
-    );
-  });
+    signal: AbortSignal.timeout(OAUTH_TIMEOUT_MS),
+  }).catch(oauthTransportError);
 
-  const tokenBody = (await tokenResponse.json().catch(() => ({}))) as Record<
-    string,
-    unknown
-  >;
+  // An HTML error page reads as empty; a timeout partway through the body is
+  // a transport error, not an answer from Google.
+  const tokenBody = (await tokenResponse
+    .json()
+    .catch((error: unknown) =>
+      error instanceof SyntaxError ? {} : oauthTransportError(error),
+    )) as Record<string, unknown>;
   if (tokenBody.error === "invalid_grant")
     throw new GmailError("invalid_grant", "invalid_grant");
   if (!tokenResponse.ok || typeof tokenBody.access_token !== "string") {
@@ -78,6 +86,7 @@ export async function sendSchedule(
           "content-type": "application/json",
         },
         body: JSON.stringify({ raw }),
+        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       },
     );
   } catch (error) {

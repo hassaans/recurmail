@@ -1,4 +1,5 @@
 import "server-only";
+import { GOOGLE_OAUTH_TIMEOUT_MS, readGoogleJson } from "./google";
 
 export interface GoogleSignIn {
   authorizationUrl(input: {
@@ -65,8 +66,9 @@ export function createGoogleSignIn(config: {
           grant_type: "authorization_code",
         }),
         cache: "no-store",
+        signal: AbortSignal.timeout(GOOGLE_OAUTH_TIMEOUT_MS),
       });
-      const body = await response.json();
+      const body = await readGoogleJson(response);
       if (!response.ok || typeof body.id_token !== "string" || !body.id_token)
         throw new Error("Google sign-in failed");
       return body.id_token;

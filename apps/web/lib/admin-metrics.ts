@@ -14,6 +14,8 @@ export type AdminMetrics = {
   failure_rate_last_hour: number;
 };
 
+const ADMIN_METRICS_TIMEOUT_MS = 10_000;
+
 type AdminEnvironment = Record<string, string | undefined>;
 
 export const FUNNEL_STEPS = [
@@ -210,6 +212,7 @@ export async function loadAdminMetrics(
       },
       body: "{}",
       cache: "no-store",
+      signal: AbortSignal.timeout(ADMIN_METRICS_TIMEOUT_MS),
     },
   );
   if (!response.ok) throw new Error("Admin metrics are unavailable");

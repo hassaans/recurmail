@@ -2,7 +2,7 @@ import "server-only";
 import { buildMime } from "@recurmail/core";
 import type { ServerAnalytics } from "./analytics-server";
 import { decryptRefreshToken } from "./crypto";
-import type { Authenticate } from "./gmail-flow";
+import type { Authenticate, Identity } from "./gmail-flow";
 import {
   GmailSendError,
   type GoogleProvider,
@@ -19,6 +19,7 @@ import { TEST_SEND_LIMIT, TEST_SEND_WINDOW_MS } from "./test-send-limit";
 
 export { TEST_SEND_LIMIT, TEST_SEND_WINDOW_MS };
 export const TEST_SUBJECT_PREFIX = "[Test] ";
+const STORE_TIMEOUT_MS = 10_000;
 
 /** The Gmail account a test is sent from. Only the handler ever sees the token. */
 export interface TestSender {
@@ -98,6 +99,7 @@ export function createTestSendStore(config: {
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
       cache: "no-store",
+      signal: AbortSignal.timeout(STORE_TIMEOUT_MS),
     });
     if (!response.ok) throw new TestSendStorageError(operation);
     return response;
@@ -277,14 +279,14 @@ export function createTestSendHandler(config: {
   return async function sendTest(request: Request): Promise<Response> {
     if (!sameOrigin(request, config.origin))
       return failure(403, "forbidden_origin", "Cross-origin request rejected");
-    const identity = await config.authenticate(request);
-    if (!identity)
-      return failure(401, "unauthenticated", "Sign in to send a test email");
+    let identity: Identity | null = null;
     // The outcome is recorded once the handler has decided it, whichever
     // branch decided. A refusal the user can act on (reconnect, rate limit)
-    // is a failure with that reason; input errors are not recorded.
-    const outcome = async (sent: boolean, reason?: string) =>
-      config.analytics?.track(
+    // is a failure with that reason; input errors are not recorded, and
+    // neither is an Auth outage, which leaves no user to record it against.
+    const outcome = async (sent: boolean, reason?: string) => {
+      if (!identity) return;
+      await config.analytics?.track(
         request,
         sent ? "test_email_sent" : "test_email_failed",
         {
@@ -293,7 +295,11 @@ export function createTestSendHandler(config: {
           ...(reason ? { properties: { reason } } : {}),
         },
       );
+    };
     try {
+      identity = await config.authenticate(request);
+      if (!identity)
+        return failure(401, "unauthenticated", "Sign in to send a test email");
       let payload: unknown;
       try {
         payload = await request.json();
