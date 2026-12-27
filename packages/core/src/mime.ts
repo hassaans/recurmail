@@ -57,25 +57,34 @@ function encodedWords(value: string): string {
   return words.join(" ");
 }
 
-function mailbox(value: Mailbox): string {
-  const { address, name } =
-    typeof value === "string" ? { address: value, name: undefined } : value;
-  headerValue(address);
+/**
+ * Whether `address` is a bare ASCII mailbox that buildMime accepts. The API and
+ * the editor use this same check, so an address that saves can also be sent.
+ * There is no trimming, and a single-label domain ("user@localhost") is valid.
+ */
+export function isMailboxAddress(address: string): boolean {
   const parts = address.split("@");
-  if (
-    parts.length !== 2 ||
-    address.length > 254 ||
-    parts[0].length > 64 ||
-    !/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(parts[0]) ||
-    parts[0].startsWith(".") ||
-    parts[0].endsWith(".") ||
-    parts[0].includes("..") ||
-    !parts[1]
+  if (parts.length !== 2 || address.length > 254) return false;
+  const [local, domain] = parts;
+  return (
+    local.length <= 64 &&
+    /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local) &&
+    !local.startsWith(".") &&
+    !local.endsWith(".") &&
+    !local.includes("..") &&
+    domain
       .split(".")
       .every((label) =>
         /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label),
       )
-  ) {
+  );
+}
+
+function mailbox(value: Mailbox): string {
+  const { address, name } =
+    typeof value === "string" ? { address: value, name: undefined } : value;
+  headerValue(address);
+  if (!isMailboxAddress(address)) {
     throw new RangeError("Invalid mailbox address; use a bare ASCII address");
   }
   if (name === undefined || name === "") return address;

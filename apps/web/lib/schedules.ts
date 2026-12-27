@@ -2,6 +2,7 @@ import "server-only";
 import {
   type AccountType,
   dailyLimitCheck,
+  isMailboxAddress,
   nextOccurrence,
   presets,
 } from "@recurmail/core";
@@ -130,28 +131,11 @@ function stringInput(
   return value;
 }
 
-// Match the bare ASCII mailboxes accepted by the core MIME builder.
 function recipients(value: unknown, field: string): string[] {
   if (!Array.isArray(value))
     invalid(`${field} must be an array of email addresses`);
   return value.map((email: unknown) => {
-    if (typeof email !== "string" || /[\r\n]/.test(email))
-      invalid(`${field} contains an invalid email address`);
-    const parts = email.split("@");
-    if (
-      parts.length !== 2 ||
-      email.length > 254 ||
-      parts[0].length > 64 ||
-      !/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(parts[0]) ||
-      parts[0].startsWith(".") ||
-      parts[0].endsWith(".") ||
-      parts[0].includes("..") ||
-      !parts[1]
-        .split(".")
-        .every((label) =>
-          /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label),
-        )
-    )
+    if (typeof email !== "string" || !isMailboxAddress(email))
       invalid(`${field} contains an invalid email address`);
     return email;
   });
@@ -320,7 +304,7 @@ export function senderFor(
  * What an event may say about a schedule: how often it repeats and roughly
  * how many people it reaches. Never the recipients, subject or body.
  */
-export function describeSchedule(
+export function scheduleAnalyticsProperties(
   schedule: Pick<ScheduleInput, "rrule" | "to" | "cc" | "bcc" | "body_html">,
 ): Record<string, string | boolean> {
   const recipients =
@@ -568,7 +552,7 @@ export function createScheduleHandlers(config: {
           userId: identity.user.id,
           userEmail: identity.user.email,
           properties: {
-            ...describeSchedule(schedule),
+            ...scheduleAnalyticsProperties(schedule),
             source: schedule.source,
           },
         });
@@ -628,7 +612,7 @@ export function createScheduleHandlers(config: {
           userId: identity.user.id,
           userEmail: identity.user.email,
           properties: {
-            ...describeSchedule(schedule),
+            ...scheduleAnalyticsProperties(schedule),
             fields: fields.join(","),
             restarted: restart,
           },

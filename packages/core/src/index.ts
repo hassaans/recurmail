@@ -6,7 +6,7 @@ export type {
 } from "./daily-limit.ts";
 export { dailyLimitCheck } from "./daily-limit.ts";
 export type { Mailbox, MimeMessage, NamedMailbox } from "./mime.ts";
-export { buildMime } from "./mime.ts";
+export { buildMime, isMailboxAddress } from "./mime.ts";
 export type { PresetTime, Weekday } from "./schedule.ts";
 export { nextOccurrence, presets } from "./schedule.ts";
 

@@ -1,10 +1,11 @@
+import { isMailboxAddress } from "@recurmail/core";
 import { describe, expect, it, vi } from "vitest";
 import {
   describeSchedule,
   ensureTimeZoneOption,
   filterTimeZones,
-  formatClock,
   formatUtcOffset,
+  formatWallTime,
   isKnownTimeZone,
   isValidAddress,
   limitWarningQuery,
@@ -65,6 +66,8 @@ describe("recipient chip parsing", () => {
     expect(isValidAddress("user@-bad.example")).toBe(false);
     expect(isValidAddress("user@example")).toBe(true);
     expect(isValidAddress(`${"x".repeat(65)}@example.test`)).toBe(false);
+    // The API and the mail builder use this same function.
+    expect(isValidAddress).toBe(isMailboxAddress);
   });
 });
 
@@ -189,11 +192,11 @@ describe("daily-limit warning from the dashboard query", () => {
 
 describe("clock and ordinal formatting", () => {
   it("formats 24-hour times as 12-hour", () => {
-    expect(formatClock("00:00")).toBe("12:00 AM");
-    expect(formatClock("09:05")).toBe("9:05 AM");
-    expect(formatClock("12:00")).toBe("12:00 PM");
-    expect(formatClock("23:59")).toBe("11:59 PM");
-    expect(formatClock("bad")).toBe("bad");
+    expect(formatWallTime("00:00")).toBe("12:00 AM");
+    expect(formatWallTime("09:05")).toBe("9:05 AM");
+    expect(formatWallTime("12:00")).toBe("12:00 PM");
+    expect(formatWallTime("23:59")).toBe("11:59 PM");
+    expect(formatWallTime("bad")).toBe("bad");
   });
 
   it("builds ordinals", () => {
