@@ -7,6 +7,8 @@ import {
   formatUtcOffset,
   isKnownTimeZone,
   isValidAddress,
+  limitWarningQuery,
+  limitWarningText,
   localTimeFromRule,
   normalizeLink,
   ordinal,
@@ -91,14 +93,97 @@ describe("rule parsing", () => {
     expect(repeatFromRule("FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=1")).toBe("custom");
   });
 
+  it("maps only a single day from 1 to 31 to the monthly mode", () => {
+    const mode = (day: string) =>
+      repeatFromRule(
+        `FREQ=MONTHLY;BYMONTHDAY=${day};BYHOUR=9;BYMINUTE=0;BYSECOND=0`,
+      );
+    for (const day of ["1", "15", "31"]) expect(mode(day), day).toBe("monthly");
+    for (const day of ["-1", "1,15", "0", "32", "+5", ""])
+      expect(mode(day), day).toBe("custom");
+  });
+
   it("reads weekdays in Monday-first order and the local time", () => {
     expect(
       weekdaysFromRule("FREQ=WEEKLY;BYDAY=FR,MO,WE;BYHOUR=14;BYMINUTE=30"),
     ).toEqual(["MO", "WE", "FR"]);
     expect(
-      localTimeFromRule("FREQ=WEEKLY;BYDAY=MO;BYHOUR=14;BYMINUTE=30"),
+      localTimeFromRule("FREQ=WEEKLY;BYDAY=MO;BYHOUR=14;BYMINUTE=30", "UTC"),
     ).toBe("14:30");
-    expect(localTimeFromRule("FREQ=DAILY")).toBe("09:00");
+  });
+
+  it("takes a missing time from DTSTART and never invents one", () => {
+    const weekly = "RRULE:FREQ=WEEKLY;BYDAY=MO";
+    expect(
+      localTimeFromRule(`DTSTART:20260105T140000Z\n${weekly}`, "UTC"),
+    ).toBe("14:00");
+    expect(
+      localTimeFromRule(`DTSTART:20260105T140000Z\n${weekly}`, "Asia/Karachi"),
+    ).toBe("19:00");
+    expect(localTimeFromRule(`DTSTART:20260105T083000\n${weekly}`, "UTC")).toBe(
+      "08:30",
+    );
+    // Each part falls back on its own, as it does in the core engine.
+    expect(
+      localTimeFromRule(`DTSTART:20260105T083000\n${weekly};BYHOUR=17`, "UTC"),
+    ).toBe("17:30");
+    for (const rule of [
+      "FREQ=DAILY",
+      "FREQ=DAILY;BYHOUR=9",
+      "FREQ=DAILY;BYHOUR=9,17;BYMINUTE=0",
+      "FREQ=DAILY;BYHOUR=25;BYMINUTE=0",
+      "",
+    ])
+      expect(localTimeFromRule(rule, "UTC"), rule).toBeNull();
+  });
+});
+
+describe("daily-limit warning from the dashboard query", () => {
+  const email = "me@example.test";
+
+  it("rebuilds the API's sentence from the values the editor sends", () => {
+    expect(
+      limitWarningQuery({ status: "warn", count: 400, limit: 500, window: {} }),
+    ).toEqual({ limit: "warn", count: "400", max: "500" });
+    expect(
+      limitWarningText({ limit: "warn", count: "400", max: "500" }, email),
+    ).toBe(
+      "Personal Gmail daily recipient limit forecast for me@example.test is warn (400/500).",
+    );
+    expect(
+      limitWarningText(
+        limitWarningQuery({ status: "over", count: 501, limit: 500 }),
+        email,
+      ),
+    ).toBe(
+      "Personal Gmail daily recipient limit forecast for me@example.test is over (501/500).",
+    );
+  });
+
+  it("drops anything unknown, malformed or contradictory", () => {
+    const good = { limit: "warn", count: "400", max: "500" };
+    for (const bad of [
+      {},
+      { limit: "Your account is suspended. Call 555-0100." },
+      { limit: "ok" },
+      { limit: ["warn", "warn"] },
+      { limit: "over" },
+      { count: "400 or call 555-0100" },
+      { count: "-1" },
+      { count: "4e2" },
+      { count: "501" },
+      { count: "99999999" },
+      { count: ["400"] },
+      { max: "" },
+      { max: undefined },
+    ]) {
+      const query = Object.keys(bad).length ? { ...good, ...bad } : {};
+      expect(limitWarningText(query, email), JSON.stringify(bad)).toBeNull();
+    }
+    // No matching schedule of the user's own, or signed out.
+    expect(limitWarningText(good, undefined)).toBeNull();
+    expect(limitWarningText(good, null)).toBeNull();
+    expect(limitWarningText(limitWarningQuery(undefined), email)).toBeNull();
   });
 });
 

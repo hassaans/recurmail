@@ -1,33 +1,33 @@
 "use client";
 
-import { nextOccurrence, presets, type Weekday } from "@recurmail/core";
+import { nextOccurrence, type Weekday } from "@recurmail/core";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { track } from "../lib/analytics-client";
 import {
-  buildCustomRule,
   type CustomRule,
-  canonicalTimeZoneId,
-  customFromRule,
+  changedRuleFields,
+  currentRule,
   defaultCustomRule,
   describeRuleText,
   describeSchedule,
   INTERVAL_UNITS,
   type IntervalUnit,
+  isClockTime,
   isKnownTimeZone,
-  localTimeFromRule,
+  type LoadedRule,
+  limitWarningQuery,
+  loadSavedRule,
   MONTH_NAMES,
   normalizeLink,
   ORDINAL_POSITIONS,
   ordinal,
   type Repeat,
-  repeatFromRule,
   scheduleDefaults,
   sendTimeParts,
   sortWeekdays,
   timeZoneRegionName,
   WEEKDAYS,
-  weekdaysFromRule,
 } from "../lib/schedule-editor";
 import type { SenderAccount } from "../lib/schedule-summary";
 import { TEST_SEND_LIMIT } from "../lib/test-send-limit";
@@ -62,6 +62,7 @@ interface FieldErrors {
   message?: string;
   days?: string;
   custom?: string;
+  time?: string;
   timezone?: string;
 }
 
@@ -292,9 +293,15 @@ export default function ScheduleEditor({
   // A saved rule the builder cannot show (for example one with BYSETPOS). It
   // is kept verbatim and shown as a read-only summary until replaced.
   const [lockedRule, setLockedRule] = useState<string | null>(null);
+  // The rule and zone as stored, to tell what the user has changed.
+  const [savedRule, setSavedRule] = useState<LoadedRule | null>(null);
   const [loading, setLoading] = useState(Boolean(scheduleId));
   const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
+  // Set when the saved schedule could not be read. The form is not shown then:
+  // it would hold defaults, and saving them would overwrite the schedule.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [error, setError] = useState("");
   const [warning, setWarning] = useState("");
   const [submitted, setSubmitted] = useState(false);
@@ -347,9 +354,12 @@ export default function ScheduleEditor({
     setReady(true);
   }, [bodyContent, loading]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: loadAttempt re-runs the load when the user retries.
   useEffect(() => {
     if (!scheduleId) return;
     let cancelled = false;
+    setLoading(true);
+    setLoadFailed(false);
     fetch(`/api/schedules/${encodeURIComponent(scheduleId)}`, {
       credentials: "same-origin",
     })
@@ -374,26 +384,24 @@ export default function ScheduleEditor({
         setShowBcc(existing.bcc.length > 0);
         // Schedules saved before the picker mapped legacy ids load under the
         // canonical name; the API keeps accepting either.
-        setTimezone(canonicalTimeZoneId(existing.timezone));
-        const mode = repeatFromRule(existing.rrule);
-        setRepeat(mode);
-        setTime(localTimeFromRule(existing.rrule));
-        const days = weekdaysFromRule(existing.rrule);
-        if (days.length > 0) setSelectedDays(days);
-        const monthDayField = /BYMONTHDAY=(\d+)/i.exec(existing.rrule);
-        if (monthDayField) setMonthDay(Number(monthDayField[1]));
-        if (mode === "custom") {
-          const parsed = customFromRule(existing.rrule, existing.timezone);
-          if (parsed) setCustom(parsed);
-          else setLockedRule(existing.rrule);
-        }
+        const loaded = loadSavedRule(existing.rrule, existing.timezone);
+        setSavedRule(loaded);
+        setTimezone(loaded.timeZone);
+        setRepeat(loaded.state.repeat);
+        setSelectedDays(loaded.state.days);
+        setMonthDay(loaded.state.monthDay);
+        setTime(loaded.state.time);
+        setCustom(loaded.state.custom);
+        setLockedRule(loaded.locked ? loaded.rule : null);
         setBodyContent({ html: existing.body_html, text: existing.body_text });
       })
       .catch((cause: unknown) => {
-        if (!cancelled)
-          setError(
-            cause instanceof Error ? cause.message : "Could not load schedule",
-          );
+        if (cancelled) return;
+        console.error(
+          "[ERROR] schedule_load_failed",
+          cause instanceof Error ? cause.message : "unknown",
+        );
+        setLoadFailed(true);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -401,7 +409,7 @@ export default function ScheduleEditor({
     return () => {
       cancelled = true;
     };
-  }, [scheduleId]);
+  }, [scheduleId, loadAttempt]);
 
   // Keep toolbar pressed states in sync with the caret position.
   useEffect(() => {
@@ -427,18 +435,21 @@ export default function ScheduleEditor({
 
   const rrule = useMemo(() => {
     if (lockedRule) return lockedRule;
-    try {
-      const [hourText, minuteText] = time.split(":");
-      const clock = { hour: Number(hourText), minute: Number(minuteText) };
-      if (repeat === "custom")
-        return presets.custom(buildCustomRule(custom, time, timezone));
-      if (repeat === "daily") return presets.daily(clock);
-      if (repeat === "weekly") return presets.weekly(selectedDays, clock);
-      return presets.monthly(monthDay, clock);
-    } catch {
-      return "";
-    }
-  }, [custom, lockedRule, monthDay, repeat, selectedDays, time, timezone]);
+    return currentRule(
+      { repeat, days: selectedDays, monthDay, time, custom },
+      timezone,
+      savedRule,
+    );
+  }, [
+    custom,
+    lockedRule,
+    monthDay,
+    repeat,
+    savedRule,
+    selectedDays,
+    time,
+    timezone,
+  ]);
 
   const nextSends = useMemo(() => {
     if (!rrule || !isKnownTimeZone(timezone)) return [];
@@ -566,6 +577,8 @@ export default function ScheduleEditor({
     if (messageEmpty) errors.message = "Write a message.";
     if (repeat === "weekly" && selectedDays.length === 0)
       errors.days = "Pick at least one day.";
+    const timeMissing = !lockedRule && !isClockTime(time);
+    if (timeMissing) errors.time = "Pick a time.";
     if (repeat === "custom" && !lockedRule) {
       if (custom.unit === "weeks" && custom.days.length === 0)
         errors.days = "Pick at least one day.";
@@ -575,8 +588,9 @@ export default function ScheduleEditor({
         errors.custom = "Enter how many sends, 1 or more.";
       else if (custom.ends === "on" && !custom.endDate)
         errors.custom = "Pick an end date.";
-      else if (!rrule) errors.custom = "Finish the repeat pattern.";
-      else if (isKnownTimeZone(timezone) && nextSends.length === 0)
+      else if (!rrule && !timeMissing)
+        errors.custom = "Finish the repeat pattern.";
+      else if (rrule && isKnownTimeZone(timezone) && nextSends.length === 0)
         errors.custom =
           "This schedule has no upcoming sends. Change the end date or count.";
     }
@@ -597,6 +611,7 @@ export default function ScheduleEditor({
       ["message", "message"],
       ["days", "day-MO"],
       ["custom", "custom-interval"],
+      ["time", "time"],
       ["timezone", "timezone"],
     ];
     for (const [key, id] of order) {
@@ -668,8 +683,9 @@ export default function ScheduleEditor({
       to: recipientList(to),
       cc: recipientList(cc),
       bcc: recipientList(bcc),
-      rrule,
-      timezone,
+      ...(savedRule
+        ? changedRuleFields(savedRule, rrule, timezone)
+        : { rrule, timezone }),
     };
     setSaving(true);
     try {
@@ -692,8 +708,11 @@ export default function ScheduleEditor({
       const returnedWarning =
         typeof result.warning === "string" ? result.warning : "";
       setWarning(returnedWarning);
-      const query = new URLSearchParams({ saved: "1", id: result.schedule.id });
-      if (returnedWarning) query.set("warning", returnedWarning);
+      const query = new URLSearchParams({
+        saved: "1",
+        id: result.schedule.id,
+        ...(returnedWarning ? limitWarningQuery(result.dailyLimitCheck) : {}),
+      });
       leavingRef.current = true;
       dirtyRef.current = false;
       router.push(`/dashboard?${query.toString()}`);
@@ -794,6 +813,25 @@ export default function ScheduleEditor({
           <span className={styles.spinner} aria-hidden="true" />
           Loading schedule…
         </p>
+      ) : loadFailed ? (
+        <>
+          <Callout tone="danger" role="alert">
+            Could not load this schedule. Nothing has been changed. Try again,
+            or go back to your schedules.
+          </Callout>
+          <div className={styles.actions}>
+            <a className={styles.secondary} href="/dashboard">
+              Back to your schedules
+            </a>
+            <button
+              className={styles.primary}
+              type="button"
+              onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+            >
+              Retry
+            </button>
+          </div>
+        </>
       ) : (
         <form className={styles.form} onSubmit={save} noValidate>
           <section className={styles.card} aria-labelledby="message-title">
@@ -1443,10 +1481,20 @@ export default function ScheduleEditor({
                   <input
                     id="time"
                     type="time"
+                    className={fieldErrors.time ? styles.invalid : ""}
                     value={time}
                     onChange={(event) => setTime(event.target.value)}
                     required
+                    aria-invalid={fieldErrors.time ? true : undefined}
+                    aria-describedby={
+                      fieldErrors.time ? "time-error" : undefined
+                    }
                   />
+                  {fieldErrors.time ? (
+                    <p id="time-error" className={styles.fieldError}>
+                      {fieldErrors.time}
+                    </p>
+                  ) : null}
                 </div>
                 <TimeZoneField
                   id="timezone"

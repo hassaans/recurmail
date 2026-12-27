@@ -2,8 +2,11 @@ import { nextOccurrence } from "@recurmail/core";
 import { describe, expect, it } from "vitest";
 import {
   buildCustomRule,
+  buildRepeatRule,
   type CustomRule,
   canonicalTimeZoneId,
+  changedRuleFields,
+  currentRule,
   customFromRule,
   defaultCustomRule,
   describeCustomRule,
@@ -13,6 +16,8 @@ import {
   filterTimeZones,
   findTimeZoneOption,
   groupTimeZones,
+  isClockTime,
+  loadSavedRule,
   repeatFromRule,
   timeZoneLabel,
   timeZoneOptions,
@@ -393,6 +398,142 @@ describe("custom rule builder", () => {
       expect(text, rule).toBe(expected);
       expect(text).not.toMatch(/RRULE|FREQ|BY[A-Z]+=/);
     }
+  });
+});
+
+describe("opening and saving a schedule", () => {
+  const tail = "BYHOUR=9;BYMINUTE=0;BYSECOND=0";
+  /** The next 10 sends to the minute, the resolution schedules are sent at. */
+  function sends(rule: string, timeZone: string): string[] {
+    const found: string[] = [];
+    let after = now;
+    while (found.length < 10) {
+      const next = nextOccurrence(rule, timeZone, after);
+      if (!next) break;
+      found.push(next.toISOString().slice(0, 16));
+      after = next;
+    }
+    return found;
+  }
+
+  // Each rule and how it must open.
+  const cases: [
+    string,
+    "daily" | "weekly" | "monthly" | "custom" | "locked",
+  ][] = [
+    [`FREQ=DAILY;${tail}`, "daily"],
+    ["FREQ=DAILY;BYHOUR=14;BYMINUTE=30", "daily"],
+    [`FREQ=WEEKLY;BYDAY=MO,WE,FR;${tail}`, "weekly"],
+    [`FREQ=MONTHLY;BYMONTHDAY=15;${tail}`, "monthly"],
+    [`FREQ=MONTHLY;BYMONTHDAY=31;${tail}`, "monthly"],
+    [`FREQ=MONTHLY;BYDAY=-1FR;${tail}`, "custom"],
+    [`FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=14;${tail}`, "custom"],
+    ["DTSTART:20260105T140000Z\nRRULE:FREQ=DAILY", "custom"],
+    [
+      "DTSTART:20260105T140000Z\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO",
+      "custom",
+    ],
+    ["DTSTART:20261001T083000\nRRULE:FREQ=DAILY;COUNT=20", "custom"],
+    // The editor used to open the first two as "the 1st".
+    [`FREQ=MONTHLY;BYMONTHDAY=-1;${tail}`, "locked"],
+    [`FREQ=MONTHLY;BYMONTHDAY=1,15;${tail}`, "locked"],
+    [`FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=-1;${tail}`, "locked"],
+    // No time anywhere: 9:00 AM would be a guess.
+    ["FREQ=WEEKLY;BYDAY=MO", "locked"],
+    ["FREQ=DAILY;BYHOUR=9", "locked"],
+    // Every field is one the builder knows, but it would drop the later start.
+    [`DTSTART:20270601T090000\nRRULE:FREQ=DAILY;${tail}`, "locked"],
+    // Without a start the count never runs down; the builder would anchor it.
+    [`FREQ=DAILY;COUNT=3;${tail}`, "locked"],
+    ["not a rule", "locked"],
+  ];
+
+  for (const timeZone of ["UTC", zone, "America/New_York"]) {
+    it.each(cases)(
+      `keeps every send of %j, opened as %s (${timeZone})`,
+      (rule, opensAs) => {
+        const loaded = loadSavedRule(rule, timeZone, now);
+        expect(loaded.locked ? "locked" : loaded.state.repeat).toBe(opensAs);
+        if (loaded.locked) return;
+        // What the untouched controls would write, not just what is saved.
+        const rebuilt = buildRepeatRule(loaded.state, timeZone, now);
+        expect(rebuilt).toBe(loaded.rebuilt);
+        const expected = sends(rule, timeZone);
+        expect(expected.length).toBeGreaterThan(0);
+        expect(sends(rebuilt, timeZone)).toEqual(expected);
+        // An unrelated edit, saved much later, leaves the timing fields out.
+        const later = new Date(now.getTime() + 36 * 3_600_000);
+        const current = currentRule(loaded.state, timeZone, loaded, later);
+        expect(current).toBe(rule);
+        expect(changedRuleFields(loaded, current, timeZone)).toEqual({});
+      },
+    );
+  }
+
+  it("reads the time and days the controls show from the saved rule", () => {
+    const { state: opened } = loadSavedRule(
+      "DTSTART:20260105T140000Z\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO",
+      "America/New_York",
+      now,
+    );
+    expect(opened.time).toBe("09:00");
+    expect(opened.custom.interval).toBe(2);
+    expect(opened.custom.days).toEqual(["MO"]);
+    expect(
+      loadSavedRule(`FREQ=MONTHLY;BYMONTHDAY=15;${tail}`, zone, now).state
+        .monthDay,
+    ).toBe(15);
+  });
+
+  it("sends only the timing fields the user changed", () => {
+    const rule = `FREQ=WEEKLY;BYDAY=MO;${tail}`;
+    const loaded = loadSavedRule(rule, "Asia/Kolkata", now);
+    expect(changedRuleFields(loaded, rule, "Asia/Kolkata")).toEqual({});
+
+    const moved = currentRule(loaded.state, "Europe/London", loaded, now);
+    expect(changedRuleFields(loaded, moved, "Europe/London")).toEqual({
+      timezone: "Europe/London",
+    });
+
+    const later = { ...loaded.state, time: "10:30" };
+    const edited = currentRule(later, "Asia/Kolkata", loaded, now);
+    expect(changedRuleFields(loaded, edited, "Asia/Kolkata")).toEqual({
+      rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=10;BYMINUTE=30;BYSECOND=0",
+    });
+  });
+
+  it("moves a legacy zone id to its current name and leaves the rule alone", () => {
+    const rule = `FREQ=WEEKLY;BYDAY=MO;${tail}`;
+    const loaded = loadSavedRule(rule, "Asia/Calcutta", now);
+    expect(loaded.timeZone).toBe("Asia/Kolkata");
+    const rrule = currentRule(loaded.state, loaded.timeZone, loaded, now);
+    expect(changedRuleFields(loaded, rrule, loaded.timeZone)).toEqual({
+      timezone: "Asia/Kolkata",
+    });
+  });
+
+  it("rewrites a UTC start when the zone changes, to keep the time shown", () => {
+    const loaded = loadSavedRule(
+      "DTSTART:20260105T140000Z\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO",
+      "UTC",
+      now,
+    );
+    const rrule = currentRule(loaded.state, "America/New_York", loaded, now);
+    expect(changedRuleFields(loaded, rrule, "America/New_York")).toEqual({
+      rrule:
+        "DTSTART:20260105T140000\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;BYHOUR=14;BYMINUTE=0;BYSECOND=0",
+      timezone: "America/New_York",
+    });
+  });
+
+  it("has no rule for a cleared time in any mode", () => {
+    const loaded = loadSavedRule(`FREQ=DAILY;${tail}`, zone, now);
+    expect(isClockTime("")).toBe(false);
+    expect(isClockTime("09:00")).toBe(true);
+    for (const repeat of ["daily", "weekly", "monthly", "custom"] as const)
+      expect(
+        currentRule({ ...loaded.state, repeat, time: "" }, zone, loaded, now),
+      ).toBe("");
   });
 });
 
