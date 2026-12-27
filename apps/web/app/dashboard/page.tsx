@@ -10,6 +10,7 @@ import GmailAccounts from "../../components/GmailAccounts";
 import ScheduleList from "../../components/ScheduleList";
 import { MAX_GMAIL_CONNECTIONS } from "../../lib/connections";
 import { configuredRuntime } from "../../lib/runtime";
+import { limitWarningText } from "../../lib/schedule-editor";
 import { finishedInfo } from "../../lib/schedule-finished";
 import {
   type ScheduleSummary,
@@ -81,8 +82,12 @@ type SearchParams = {
   gmail?: string;
   email?: string;
   auth?: string;
-  warning?: string;
   saved?: string;
+  /** The schedule just saved, and its daily-limit forecast. */
+  id?: string;
+  limit?: string;
+  count?: string;
+  max?: string;
 };
 
 // The notice repeats the address the server put in the redirect. Anything
@@ -184,7 +189,14 @@ export default async function Dashboard({
     });
   if (params.saved === "1")
     notices.push({ tone: "success", text: "Schedule saved." });
-  if (params.warning) notices.push({ tone: "warn", text: params.warning });
+  // The query carries only a code and counts. The sentence is written here and
+  // names the sender of one of the user's own schedules, so a crafted link
+  // cannot put words in it.
+  const limitWarning = limitWarningText(
+    params,
+    schedules.find((schedule) => schedule.id === params.id)?.sender?.email,
+  );
+  if (limitWarning) notices.push({ tone: "warn", text: limitWarning });
   const unavailable =
     state.kind === "unavailable" || params.auth === "unavailable";
 
