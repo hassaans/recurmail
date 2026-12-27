@@ -263,6 +263,19 @@ describe("server Supabase sign-in HTTP flow", () => {
     );
     expect(refreshed.headers.get("location")).toBe(`${origin}/dashboard`);
     expect(f.auth.refresh).toHaveBeenCalledWith("old-refresh");
+    // Supabase rotates refresh tokens, so the new one has to be in the cookie
+    // or the next refresh signs the user out.
+    const sealed =
+      refreshed.headers
+        .getSetCookie()
+        .find((value) => value.startsWith("rm_session="))
+        ?.split(";")[0] ?? "";
+    expect(sealed).not.toContain("new-refresh");
+    expect(readSession(request("/dashboard", sealed), key)).toEqual({
+      accessToken: "new-access",
+      refreshToken: "new-refresh",
+      expiresAt: 10000,
+    });
     f.auth.refresh.mockRejectedValue(new Error("secret"));
     const failed = await f.handlers.refresh(request("/auth/refresh", cookie));
     expect(failed.headers.get("location")).toBe(

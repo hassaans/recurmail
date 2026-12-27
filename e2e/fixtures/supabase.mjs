@@ -28,7 +28,8 @@ const connectionColumns = [
   "connected_at",
   "encrypted_refresh_token",
 ];
-const connectionStatuses = ["connected", "needs_reconnect", "disconnected"];
+// Disconnecting deletes the row, so there is no status for it.
+const connectionStatuses = ["connected", "needs_reconnect"];
 const maxConnections = 10;
 const scheduleColumns = [
   "id",
@@ -96,6 +97,26 @@ const attributionColumns = [
   "first_seen_at",
   "signed_up_at",
 ];
+// Every path the REST section below handles. Anything else gets a 501 that
+// names it, so a new route or RPC is reported as missing from this file and
+// not as a problem with the app's API key or filters.
+const restPaths = new Set([
+  "/rest/v1/schedules",
+  "/rest/v1/gmail_connections",
+  "/rest/v1/send_log",
+  "/rest/v1/test_sends",
+  "/rest/v1/analytics_events",
+  "/rest/v1/user_attribution",
+  "/rest/v1/rpc/claim_test_send",
+  "/rest/v1/rpc/mark_test_send_reconnect_needed",
+  "/rest/v1/rpc/record_client_event",
+  "/rest/v1/rpc/get_admin_metrics",
+  "/rest/v1/rpc/get_analytics_summary",
+]);
+// The one address playwright.config.ts lists in ADMIN_EMAILS.
+const adminEmail = "admin@example.test";
+const minute = 60000;
+const day = 24 * 60 * minute;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const nullableUuid = (value) =>
   value === null || value === undefined || UUID.test(value);
@@ -299,6 +320,8 @@ function newScenario() {
     gmailFails: false,
     gmailRefreshTokens: new Map(),
     nextGrant: null,
+    // The site owner; only the admin fixture creates one.
+    admin: null,
   };
   scenario.gmailRefreshTokens.set(
     googleSubFor(owner.email),
@@ -347,6 +370,7 @@ function findUser(predicate) {
       scenario.owner,
       scenario.connected,
       scenario.reconnect,
+      ...(scenario.admin ? [scenario.admin] : []),
     ]) {
       if (predicate(user)) return { user, scenario };
     }
@@ -380,6 +404,251 @@ function removeConnection(scenario, id) {
     }
 }
 
+// What a foreign key to auth.users accepts: a user who was not deleted.
+const userExists = (id) =>
+  Boolean(
+    findUser((user) => user.id === id) &&
+      ![...scenarios.values()].some((scenario) =>
+        scenario.deletedUserIds.has(id),
+      ),
+  );
+
+// Mirrors deleting a row from auth.users. Everything the user owns cascades,
+// including test sends (0008) and attribution (0012). Analytics events stay:
+// only their user_id is cleared, and the user_email snapshot is kept (0012).
+function deleteUser(scenario, userId) {
+  scenario.deletedUserIds.add(userId);
+  for (const row of connectionsOf(scenario, userId))
+    scenario.connections.delete(row.id);
+  for (const table of ["schedules", "sendLogs", "testSends"])
+    scenario[table] = scenario[table].filter((row) => row.user_id !== userId);
+  userAttribution.delete(userId);
+  for (const event of analyticsEvents)
+    if (event.user_id === userId) event.user_id = null;
+}
+
+// The summaries read whole tables, so these span every live scenario.
+const everySchedule = () =>
+  [...scenarios.values()].flatMap((scenario) => scenario.schedules);
+const everySendLog = () =>
+  [...scenarios.values()].flatMap((scenario) => scenario.sendLogs);
+const everyConnection = () =>
+  [...scenarios.values()].flatMap((scenario) => [
+    ...scenario.connections.values(),
+  ]);
+
+// The users with an active schedule created at least 30 days ago that sent in
+// the last 7 days: the same condition in 0006 and 0013.
+function usersWhoKeptSending(now) {
+  const recentlySent = new Set(
+    everySendLog()
+      .filter(
+        (row) =>
+          row.status === "sent" &&
+          Date.parse(row.attempted_at) >= now - 7 * day,
+      )
+      .map((row) => row.schedule_id),
+  );
+  return new Set(
+    everySchedule()
+      .filter(
+        (row) =>
+          row.status === "active" &&
+          Date.parse(row.created_at) <= now - 30 * day &&
+          recentlySent.has(row.id),
+      )
+      .map((row) => row.user_id),
+  );
+}
+
+// Mirrors public.get_admin_metrics from migration 0006.
+function adminMetrics() {
+  const now = Date.now();
+  const sends = (statuses, since) =>
+    everySendLog().filter(
+      (row) =>
+        statuses.includes(row.status) && Date.parse(row.attempted_at) >= since,
+    ).length;
+  const failed = sends(["failed"], now - 60 * minute);
+  const attempted = sends(["sent", "failed"], now - 60 * minute);
+  return {
+    signed_up_users: [...scenarios.values()]
+      .flatMap((scenario) => [
+        scenario.owner,
+        scenario.connected,
+        scenario.reconnect,
+        ...(scenario.admin ? [scenario.admin] : []),
+      ])
+      .filter((user) => userExists(user.id)).length,
+    connected_gmail_accounts: everyConnection().filter(
+      (row) => row.status === "connected",
+    ).length,
+    active_schedules: everySchedule().filter((row) => row.status === "active")
+      .length,
+    sends_last_24_hours: sends(["sent"], now - day),
+    kept_sending_30_days: usersWhoKeptSending(now).size,
+    failed_last_hour: failed,
+    attempted_last_hour: attempted,
+    failure_rate_last_hour:
+      attempted === 0 ? 0 : Number((failed / attempted).toFixed(4)),
+  };
+}
+
+// Mirrors public.get_analytics_summary from migration 0013.
+function analyticsSummary(requestedDays) {
+  const days = Math.max(1, Math.min(requestedDays ?? 30, 3660));
+  const now = Date.now();
+  const since = now - days * day;
+  // Array sorting is stable, so events stored in the same millisecond keep
+  // the order they arrived in.
+  const allEvents = analyticsEvents
+    .filter((row) => !row.is_bot)
+    .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  const events = allEvents.filter(
+    (row) => Date.parse(row.occurred_at) >= since,
+  );
+
+  // Each funnel step counts only people who reached the step before it,
+  // earlier in the window.
+  const funnel = {};
+  let reached = null;
+  for (const step of [
+    "page_view",
+    "signup_started",
+    "signup_completed",
+    "gmail_connected",
+    "schedule_created",
+  ]) {
+    const next = new Map();
+    for (const row of events) {
+      const person = row.anonymous_id ?? row.user_id;
+      const at = Date.parse(row.occurred_at);
+      if (row.event !== step || !person || next.has(person)) continue;
+      if (reached === null || reached.get(person) <= at) next.set(person, at);
+    }
+    funnel[step] = next.size;
+    reached = next;
+  }
+
+  // The first page each browser viewed: in the window for landing pages, and
+  // ever for the source it is credited to.
+  const firstViews = (rows) => {
+    const views = new Map();
+    for (const row of rows)
+      if (
+        row.event === "page_view" &&
+        row.anonymous_id &&
+        !views.has(row.anonymous_id)
+      )
+        views.set(row.anonymous_id, row);
+    return views;
+  };
+  const views = firstViews(events);
+  const signups = [...userAttribution.values()].filter(
+    (row) => Date.parse(row.signed_up_at) >= since,
+  );
+  const signedUpBrowsers = new Set(signups.map((row) => row.anonymous_id));
+
+  const group = (rows, keyOf) => {
+    const groups = new Map();
+    for (const row of rows) {
+      const key = keyOf(row);
+      if (key === null || key === undefined) continue;
+      groups.set(key, [...(groups.get(key) ?? []), row]);
+    }
+    return [...groups];
+  };
+  // "order by <counts> desc, <label>", then the row limit.
+  const top = (rows, label, counts, limit) =>
+    rows
+      .sort((a, b) => {
+        for (const count of counts)
+          if (a[count] !== b[count]) return b[count] - a[count];
+        return a[label] < b[label] ? -1 : 1;
+      })
+      .slice(0, limit);
+
+  const connected = new Set(
+    everyConnection()
+      .filter((row) => row.status === "connected")
+      .map((row) => row.user_id),
+  );
+  const active = new Set(
+    everySchedule()
+      .filter((row) => row.status === "active")
+      .map((row) => row.user_id),
+  );
+  const keptSending = usersWhoKeptSending(now);
+  const firstTouches = [...firstViews(allEvents)].filter(([browser]) =>
+    views.has(browser),
+  );
+  return {
+    days,
+    visitors: views.size,
+    signups: signups.length,
+    funnel,
+    sources: top(
+      group(firstTouches, ([, row]) => row.source ?? "direct").map(
+        ([source, touches]) => ({
+          source,
+          visitors: touches.length,
+          signups: touches.filter(([browser]) => signedUpBrowsers.has(browser))
+            .length,
+        }),
+      ),
+      "source",
+      ["visitors", "signups"],
+      25,
+    ),
+    source_retention: top(
+      group(signups, (row) => row.first_source).map(([source, rows]) => {
+        const among = (users) =>
+          rows.filter((row) => users.has(row.user_id)).length;
+        return {
+          source,
+          signups: rows.length,
+          gmail_connected: among(connected),
+          active_schedules: among(active),
+          kept_sending_30_days: among(keptSending),
+        };
+      }),
+      "source",
+      ["signups"],
+      25,
+    ),
+    landing_paths: top(
+      group(views.values(), (row) => row.path).map(([path, rows]) => ({
+        path,
+        visitors: rows.length,
+      })),
+      "path",
+      ["visitors"],
+      10,
+    ),
+    referrers: top(
+      group(
+        events.filter((row) => row.event === "page_view" && row.anonymous_id),
+        (row) => row.referrer_host,
+      ).map(([host, rows]) => ({
+        host,
+        visitors: new Set(rows.map((row) => row.anonymous_id)).size,
+      })),
+      "host",
+      ["visitors"],
+      10,
+    ),
+    events: top(
+      group(events, (row) => row.event).map(([event, rows]) => ({
+        event,
+        count: rows.length,
+      })),
+      "event",
+      ["count"],
+      50,
+    ),
+  };
+}
+
 async function body(req) {
   let raw = "";
   for await (const chunk of req) raw += chunk;
@@ -395,6 +664,13 @@ const server = createServer(async (req, res) => {
   const redirect = (callback) => {
     res.writeHead(302, { Location: callback.toString() });
     res.end();
+  };
+  // The fake has no such route. The message goes to the caller and to stderr,
+  // which Playwright prints. It leaves out the query, which can hold user data.
+  const notImplemented = () => {
+    const error = `fake Supabase has no handler for ${req.method} ${url.pathname}; add one to e2e/fixtures/supabase.mjs`;
+    console.error(`[ERROR] ${error}`);
+    return reply(501, { error });
   };
   try {
     if (url.pathname === "/health") return reply(200, { ready: true });
@@ -429,6 +705,7 @@ const server = createServer(async (req, res) => {
         gmailFails,
         gmailRefreshTokens,
         nextGrant,
+        admin,
         ...scenario
       } = newScenario();
       return reply(201, scenario);
@@ -526,6 +803,34 @@ const server = createServer(async (req, res) => {
           gmail_fails: true,
         });
       }
+      if (setup === "admin" && req.method === "POST") {
+        // The site owner, plus sender history for the connected user: their
+        // schedule is 45 days old, sent twice today and failed once. One of
+        // the sends and the failure are inside the last hour.
+        scenario.admin = { ...newUser(), email: adminEmail };
+        const now = Date.now();
+        const schedule = scenario.schedules.find(
+          (row) => row.user_id === scenario.connected.id,
+        );
+        schedule.created_at = new Date(now - 45 * day).toISOString();
+        for (const [status, minutesAgo] of [
+          ["sent", 180],
+          ["failed", 20],
+          ["sent", 10],
+        ]) {
+          const at = new Date(now - minutesAgo * minute).toISOString();
+          scenario.sendLogs.push({
+            id: randomUUID(),
+            schedule_id: schedule.id,
+            user_id: scenario.connected.id,
+            scheduled_for: at,
+            attempted_at: at,
+            status,
+            error_code: status === "failed" ? "gmail_unavailable" : null,
+          });
+        }
+        return reply(200, scenario.admin);
+      }
       if (setup === "schedule-api" && req.method === "POST") {
         // Isolate forecasts for the already-connected personal Gmail account.
         // Keep foreign owner rows so browser tests still exercise owner filtering.
@@ -540,7 +845,6 @@ const server = createServer(async (req, res) => {
         // stale next_send_at the cron leaves behind.
         const user = scenario.connected;
         const connectionId = scenario.connectionIds.connected;
-        const day = 86400000;
         const started = new Date(Date.now() - 3 * day);
         started.setUTCHours(9, 0, 0, 0);
         const stamp = (date) =>
@@ -666,10 +970,17 @@ const server = createServer(async (req, res) => {
         )
           return reply(400, { error: "invalid_id_token" });
         user = grant.user;
-      } else
+      } else {
         user = findUser(
           (candidate) => candidate.refreshToken === data.refresh_token,
         )?.user;
+        // Rotation, as supabase/config.toml enables it: each refresh issues a
+        // new token and the one just used stops working. Supabase forgives a
+        // reuse within 10 seconds; the fake does not, so an app that keeps
+        // the old token fails at its next refresh.
+        if (user)
+          user.refreshToken = `fake-secret-session-refresh-${randomUUID()}`;
+      }
       if (!user) return reply(400, { error: "invalid_grant" });
       return reply(200, {
         access_token: user.accessToken,
@@ -842,15 +1153,7 @@ const server = createServer(async (req, res) => {
       const userId = url.pathname.slice("/auth/v1/admin/users/".length);
       const target = findUser((candidate) => candidate.id === userId);
       if (!target) return reply(404, { error: "unknown user" });
-      target.scenario.deletedUserIds.add(userId);
-      for (const row of connectionsOf(target.scenario, userId))
-        target.scenario.connections.delete(row.id);
-      target.scenario.schedules = target.scenario.schedules.filter(
-        (schedule) => schedule.user_id !== userId,
-      );
-      target.scenario.sendLogs = target.scenario.sendLogs.filter(
-        (row) => row.user_id !== userId,
-      );
+      deleteUser(target.scenario, userId);
       return reply(200, { id: userId });
     }
     if (url.pathname === "/rest/v1/schedules" && !service) {
@@ -1011,6 +1314,7 @@ const server = createServer(async (req, res) => {
           ),
       );
     }
+    if (!restPaths.has(url.pathname)) return notImplemented();
     if (!service && url.pathname !== "/rest/v1/send_log")
       return reply(401, { error: "service role required" });
     if (
@@ -1047,8 +1351,9 @@ const server = createServer(async (req, res) => {
       return reply(201, undefined);
     }
     if (url.pathname === "/rest/v1/rpc/claim_test_send") {
-      // Mirrors public.claim_test_send from migration 0008: count the user's
-      // sends inside the window and insert one more, with nothing in between.
+      // Mirrors public.claim_test_send from migration 0009: drop the user's
+      // sends that left the window, count the rest and insert one more, with
+      // nothing in between.
       if (req.method !== "POST")
         return reply(405, { error: "unsupported claim method" });
       const args = JSON.parse(await body(req));
@@ -1061,8 +1366,11 @@ const server = createServer(async (req, res) => {
         return reply(400, { error: "invalid claim arguments" });
       const now = Date.now();
       const floor = new Date(now - args.p_window_seconds * 1000).toISOString();
+      owner.scenario.testSends = owner.scenario.testSends.filter(
+        (row) => row.user_id !== owner.user.id || row.sent_at >= floor,
+      );
       const inWindow = owner.scenario.testSends
-        .filter((row) => row.user_id === owner.user.id && row.sent_at >= floor)
+        .filter((row) => row.user_id === owner.user.id)
         .map((row) => row.sent_at)
         .sort();
       if (inWindow.length >= args.p_limit)
@@ -1076,7 +1384,7 @@ const server = createServer(async (req, res) => {
       return reply(200, { allowed: true, id });
     }
     if (url.pathname === "/rest/v1/rpc/mark_test_send_reconnect_needed") {
-      // Mirrors public.mark_test_send_reconnect_needed from migration 0010:
+      // Mirrors public.mark_test_send_reconnect_needed from migration 0007:
       // the dead refresh token flips that one connection to needs_reconnect
       // and pauses the schedules sending from it. The user's other accounts
       // and their schedules are untouched. No send_log row, no reconnect email.
@@ -1134,7 +1442,7 @@ const server = createServer(async (req, res) => {
         reply(400, { error: "invalid analytics event" });
         return false;
       }
-      if (row.user_id && !findUser((user) => user.id === row.user_id)) {
+      if (row.user_id && !userExists(row.user_id)) {
         reply(409, { error: "analytics_events_user_id_fkey" });
         return false;
       }
@@ -1198,102 +1506,22 @@ const server = createServer(async (req, res) => {
         typeof row.signed_up_at !== "string"
       )
         return reply(400, { error: "invalid attribution row" });
-      if (!findUser((user) => user.id === row.user_id))
+      if (!userExists(row.user_id))
         return reply(409, { error: "user_attribution_user_id_fkey" });
       if (userAttribution.has(row.user_id))
         return reply(409, { error: "user_attribution_pkey" });
       userAttribution.set(row.user_id, row);
       return reply(201, undefined);
     }
+    if (url.pathname === "/rest/v1/rpc/get_admin_metrics") {
+      if (req.method !== "POST")
+        return reply(405, { error: "unsupported metrics method" });
+      return reply(200, adminMetrics());
+    }
     if (url.pathname === "/rest/v1/rpc/get_analytics_summary") {
-      // A shape-faithful stand-in for the summary in migration 0012.
       if (req.method !== "POST")
         return reply(405, { error: "unsupported summary method" });
-      const args = JSON.parse(await body(req));
-      const days = Math.max(1, Math.min(args.p_days ?? 30, 400));
-      const since = Date.now() - days * 86400000;
-      const rows = analyticsEvents.filter(
-        (row) => !row.is_bot && Date.parse(row.occurred_at) >= since,
-      );
-      const person = (row) => row.anonymous_id ?? row.user_id;
-      const distinct = (event) =>
-        new Set(
-          rows
-            .filter((row) => row.event === event)
-            .map(person)
-            .filter(Boolean),
-        ).size;
-      const firstViews = new Map();
-      for (const row of rows)
-        if (
-          row.event === "page_view" &&
-          row.anonymous_id &&
-          !firstViews.has(row.anonymous_id)
-        )
-          firstViews.set(row.anonymous_id, row);
-      const signups = [...userAttribution.values()].filter(
-        (row) => Date.parse(row.signed_up_at) >= since,
-      );
-      const sources = new Map();
-      for (const row of firstViews.values()) {
-        const entry = sources.get(row.source ?? "direct") ?? {
-          visitors: 0,
-          signups: 0,
-        };
-        entry.visitors += 1;
-        sources.set(row.source ?? "direct", entry);
-      }
-      for (const row of signups) {
-        const entry = sources.get(row.first_source) ?? {
-          visitors: 0,
-          signups: 0,
-        };
-        entry.signups += 1;
-        sources.set(row.first_source, entry);
-      }
-      const tally = (values) => {
-        const counts = new Map();
-        for (const value of values)
-          counts.set(value, (counts.get(value) ?? 0) + 1);
-        return [...counts.entries()].sort((a, b) => b[1] - a[1]);
-      };
-      return reply(200, {
-        days,
-        visitors: firstViews.size,
-        signups: signups.length,
-        funnel: Object.fromEntries(
-          [
-            "page_view",
-            "signup_started",
-            "signup_completed",
-            "gmail_connected",
-            "schedule_created",
-          ].map((event) => [event, distinct(event)]),
-        ),
-        sources: [...sources.entries()].map(([source, entry]) => ({
-          source,
-          ...entry,
-        })),
-        landing_paths: tally(
-          [...firstViews.values()].map((row) => row.path).filter(Boolean),
-        )
-          .slice(0, 10)
-          .map(([path, visitors]) => ({ path, visitors })),
-        referrers: tally(
-          [
-            ...new Set(
-              rows
-                .filter((row) => row.event === "page_view" && row.referrer_host)
-                .map((row) => `${row.referrer_host}|${row.anonymous_id}`),
-            ),
-          ].map((key) => key.split("|")[0]),
-        )
-          .slice(0, 10)
-          .map(([host, visitors]) => ({ host, visitors })),
-        events: tally(rows.map((row) => row.event))
-          .slice(0, 50)
-          .map(([event, count]) => ({ event, count })),
-      });
+      return reply(200, analyticsSummary(JSON.parse(await body(req)).p_days));
     }
     if (url.pathname === "/rest/v1/test_sends") {
       // Service-role only: the app never reads this table as the user. The
@@ -1449,9 +1677,17 @@ const server = createServer(async (req, res) => {
         }
       return reply(204);
     }
-    return reply(404, { error: "unsupported fake endpoint" });
-  } catch {
-    return reply(400, { error: "invalid fake request" });
+    return notImplemented();
+  } catch (error) {
+    // A bug in this file or a body it cannot parse, never a normal refusal.
+    console.error(
+      `[ERROR] fake Supabase failed on ${req.method} ${url.pathname}`,
+      error,
+    );
+    if (res.headersSent) return res.end();
+    return reply(500, {
+      error: `fake Supabase failed on ${req.method} ${url.pathname}; see its log`,
+    });
   }
 });
 
