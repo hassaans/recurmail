@@ -1,20 +1,25 @@
-import { randomBytes } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { sessionCookie } from "../lib/auth-flow";
 import type { StoredConnection } from "../lib/connections";
 import { decryptRefreshToken } from "../lib/crypto";
 import { configuredRuntime, createRuntime, runRoute } from "../lib/runtime";
+import {
+  PERSONAL_CONNECTION_ID as connectionId,
+  cookiePair,
+  silenceConsoleErrorEachTest,
+  TEST_ORIGIN,
+  testEncryptionKey,
+} from "./support";
 
 const config = {
-  origin: "https://app.test",
-  key: randomBytes(32).toString("base64"),
+  origin: TEST_ORIGIN,
+  key: testEncryptionKey(),
   supabaseUrl: "https://db.test",
   publishableKey: "fake-publishable",
   secretKey: "fake-secret",
   googleClientId: "fake-id",
   googleClientSecret: "fake-secret",
 };
-const connectionId = "11111111-1111-4111-8111-111111111111";
 const sendScope = "https://www.googleapis.com/auth/gmail.send";
 // The ID token Google returns with a grant, naming the account that granted
 // it. The signature is not checked (the token comes straight from Google over
@@ -35,24 +40,23 @@ function googleIdToken(email: string) {
     "fake-signature",
   ].join(".");
 }
-beforeEach(() => {
-  vi.spyOn(console, "error").mockImplementation(() => {});
-});
-afterEach(() => vi.restoreAllMocks());
+silenceConsoleErrorEachTest();
 const request = (cookie?: string) =>
   new Request(`${config.origin}/dashboard`, {
     headers: cookie ? { Cookie: cookie } : undefined,
   });
 const cookie = (expiresAt = Date.now() + 3600000) =>
-  sessionCookie(
-    {
-      accessToken: "fake-access",
-      refreshToken: "fake-session-refresh",
-      expiresAt,
-    },
-    config.key,
-    config.origin,
-  ).split(";")[0];
+  cookiePair(
+    sessionCookie(
+      {
+        accessToken: "fake-access",
+        refreshToken: "fake-session-refresh",
+        expiresAt,
+      },
+      config.key,
+      config.origin,
+    ),
+  );
 
 describe("dashboard runtime uses validated identity and safe persistence", () => {
   it("wires test-only loopback OAuth injection without changing session verification", async () => {
@@ -351,18 +355,18 @@ describe("dashboard runtime uses validated identity and safe persistence", () =>
         "authCallback",
         new Request(authRedirect, {
           headers: {
-            Cookie: signin.headers.get("set-cookie")?.split(";")[0] ?? "",
+            Cookie: cookiePair(signin.headers.get("set-cookie")),
           },
         }),
       );
       expect(signedIn.headers.get("location")).toBe(
         `${config.origin}/dashboard`,
       );
-      const session =
+      const session = cookiePair(
         signedIn.headers
           .getSetCookie()
-          .find((value) => value.startsWith("rm_session="))
-          ?.split(";")[0] ?? "";
+          .find((value) => value.startsWith("rm_session=")),
+      );
       const post = (path: string) =>
         new Request(`${config.origin}${path}`, {
           method: "POST",
@@ -382,7 +386,7 @@ describe("dashboard runtime uses validated identity and safe persistence", () =>
         "callback",
         new Request(callback, {
           headers: {
-            Cookie: `${session}; ${connect.headers.get("set-cookie")?.split(";")[0]}`,
+            Cookie: `${session}; ${cookiePair(connect.headers.get("set-cookie"))}`,
           },
         }),
       );

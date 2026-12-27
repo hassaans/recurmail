@@ -5,6 +5,7 @@ import {
   GoogleTokenError,
   grantedAccountFromIdToken,
 } from "../lib/google";
+import { TEST_ORIGIN } from "./support";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -120,7 +121,7 @@ describe("separate Gmail OAuth provider", () => {
     expect(
       new URL(
         google.authorizationUrl({
-          redirectUri: "https://app.test/api/gmail/callback",
+          redirectUri: `${TEST_ORIGIN}/api/gmail/callback`,
           state: "nonce",
           email: "owner@gmail.com",
           challenge: "challenge",
@@ -129,7 +130,7 @@ describe("separate Gmail OAuth provider", () => {
     ).toBe("https://accounts.google.com");
     await google.exchangeCode(
       "code",
-      "https://app.test/api/gmail/callback",
+      `${TEST_ORIGIN}/api/gmail/callback`,
       "verifier",
     );
     await google.revoke("fake-refresh");
@@ -146,7 +147,7 @@ describe("separate Gmail OAuth provider", () => {
     });
     const url = new URL(
       google.authorizationUrl({
-        redirectUri: "https://app.test/api/gmail/callback",
+        redirectUri: `${TEST_ORIGIN}/api/gmail/callback`,
         state: "nonce",
         challenge: "pkce-challenge",
       }),
@@ -174,7 +175,7 @@ describe("separate Gmail OAuth provider", () => {
     });
     const url = new URL(
       google.authorizationUrl({
-        redirectUri: "https://app.test/api/gmail/callback",
+        redirectUri: `${TEST_ORIGIN}/api/gmail/callback`,
         state: "nonce",
         email: "work@company.test",
         challenge: "pkce-challenge",
@@ -195,7 +196,7 @@ describe("separate Gmail OAuth provider", () => {
     expect(
       await google.exchangeCode(
         "fake-code",
-        "https://app.test/api/gmail/callback",
+        `${TEST_ORIGIN}/api/gmail/callback`,
         "fake-verifier",
       ),
     ).toEqual({
@@ -233,7 +234,7 @@ describe("separate Gmail OAuth provider", () => {
         vi.fn().mockResolvedValue(Response.json(grant({ email }))),
       );
       expect(
-        await google.exchangeCode("code", "https://app.test/cb", "verifier"),
+        await google.exchangeCode("code", `${TEST_ORIGIN}/cb`, "verifier"),
       ).toEqual({
         refreshToken: "fake-refresh",
         sub: "google-owner-sub",
@@ -253,7 +254,7 @@ describe("separate Gmail OAuth provider", () => {
       vi.fn().mockResolvedValue(Response.json(grant({}, "id", { scope }))),
     );
     await expect(
-      google.exchangeCode("code", "https://app.test/cb", "verifier"),
+      google.exchangeCode("code", `${TEST_ORIGIN}/cb`, "verifier"),
     ).resolves.toMatchObject({ email: "owner@gmail.com" });
   });
 
@@ -327,11 +328,7 @@ describe("separate Gmail OAuth provider", () => {
         vi.fn().mockResolvedValue(Response.json(body, { status })),
       );
       await expect(
-        google.exchangeCode(
-          "code",
-          "https://app.test/callback",
-          "fake-verifier",
-        ),
+        google.exchangeCode("code", `${TEST_ORIGIN}/callback`, "fake-verifier"),
       ).rejects.toThrow("Gmail permission could not be granted");
     },
   );

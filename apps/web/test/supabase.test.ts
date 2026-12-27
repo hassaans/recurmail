@@ -6,6 +6,10 @@ import {
   MAX_GMAIL_CONNECTIONS,
 } from "../lib/connections";
 import { createSupabaseAdmin, createSupabaseAuth } from "../lib/supabase-auth";
+import {
+  PERSONAL_CONNECTION_ID as personal,
+  WORK_CONNECTION_ID as work,
+} from "./support";
 
 const config = { url: "https://db.test", publishableKey: "fake-publishable" };
 
@@ -134,8 +138,6 @@ describe("connection persistence honors column grants and user isolation", () =>
     "Content-Type": "application/json",
     Prefer: "return=minimal",
   };
-  const personal = "11111111-1111-4111-8111-111111111111";
-  const work = "22222222-2222-4222-8222-222222222222";
   const connection = {
     user_id: "owner",
     google_sub: "google-owner-sub",

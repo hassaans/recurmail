@@ -12,11 +12,17 @@ import {
   type TestSender,
   type TestSendStore,
 } from "../lib/test-send";
+import {
+  OWNER_USER_ID,
+  silenceConsoleError,
+  TEST_ORIGIN,
+  testEncryptionKey,
+} from "./support";
 
-const origin = "https://app.test";
-const key = Buffer.alloc(32, 7).toString("base64");
+const origin = TEST_ORIGIN;
+const key = testEncryptionKey();
 const owner = {
-  id: "11111111-1111-4111-8111-111111111111",
+  id: OWNER_USER_ID,
   email: "me@example.test",
 };
 const otherUser = {
@@ -442,7 +448,7 @@ describe("POST /api/schedules/test", () => {
         throw new Error("fake-secret-connection-string");
       }),
     };
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = silenceConsoleError();
     try {
       const google = fakeGoogle({
         refresh: new GoogleTokenError("invalid_grant"),
@@ -467,7 +473,7 @@ describe("POST /api/schedules/test", () => {
 
   it("answers 502 when Gmail fails and gives the reservation back", async () => {
     const store = fakeStore();
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = silenceConsoleError();
     try {
       const google = fakeGoogle({ send: new GmailSendError(500) });
       const response = await handler(store, google)(request(draft()));
@@ -491,7 +497,7 @@ describe("POST /api/schedules/test", () => {
     const store = fakeStore({
       sent: [minutesAgo(50), minutesAgo(40), minutesAgo(30), minutesAgo(20)],
     });
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = silenceConsoleError();
     try {
       const failing = fakeGoogle({ send: new GmailSendError(503) });
       for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -516,7 +522,7 @@ describe("POST /api/schedules/test", () => {
         throw new Error("fake-secret-connection-string");
       }),
     };
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = silenceConsoleError();
     try {
       const google = fakeGoogle({ send: new GmailSendError(500) });
       const response = await handler(store, google)(request(draft()));
@@ -580,7 +586,7 @@ describe("POST /api/schedules/test", () => {
         throw new Error("fake-secret-connection-string");
       }),
     };
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = silenceConsoleError();
     try {
       const response = await handler(store)(request(draft()));
       expect(response.status).toBe(500);
@@ -597,7 +603,7 @@ describe("POST /api/schedules/test", () => {
     const google = fakeGoogle({
       send: new Error("fake-secret-network-detail"),
     });
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = silenceConsoleError();
     try {
       const response = await handler(store, google)(request(draft()));
       expect(response.status).toBe(500);

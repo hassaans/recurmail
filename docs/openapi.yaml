@@ -4,7 +4,7 @@
   "info": {
     "title": "Recurmail Schedule API",
     "version": "0.1.0",
-    "description": "US-005 authenticated owner-only schedule management. All data access uses the verified user's Supabase access token and owner filters under RLS. Mutation requests require an Origin matching configured APP_URL; reads do not. The encrypted rm_session cookie establishes the session. Server-controlled id, user_id, status, next_send_at and timestamps are ignored in JSON input. New schedules are active immediately. Each schedule sends from one of the user's connected Gmail accounts, named by gmail_connection_id; when omitted on create, the first connected account is used. Forecast warnings are advisory and do not block saving."
+    "description": "Authenticated owner-only schedule management. All data access uses the verified user's Supabase access token and owner filters under RLS. Mutation requests require an Origin matching configured APP_URL; reads do not. The encrypted rm_session cookie establishes the session. Server-controlled id, user_id, status, next_send_at and timestamps are ignored in JSON input. New schedules are active immediately. Each schedule sends from one of the user's connected Gmail accounts, named by gmail_connection_id; when omitted on create, the first connected account is used. Forecast warnings are advisory and do not block saving."
   },
   "security": [
     {
@@ -313,6 +313,48 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/schedules/{id}/history": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ScheduleId"
+        }
+      ],
+      "get": {
+        "operationId": "getScheduleHistory",
+        "summary": "List an owned schedule's send attempts, newest first",
+        "description": "Returns the recorded send attempts for the schedule, ordered by attempted_at descending. The array is empty when nothing has been attempted yet. Test emails are not included.",
+        "tags": [
+          "Schedules"
+        ],
+        "responses": {
+          "200": {
+            "description": "The schedule's send attempts, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -747,8 +789,7 @@
               "null"
             ],
             "format": "uuid",
-            "default": null,
-            "description": "The Gmail account to send from, one of the caller's connections. Omitted or null on create selects the first connected account. Must be connected when the schedule is active or being resumed; a paused schedule may name any of the caller's accounts. A missing, foreign or not-connected account is rejected with sender_required."
+            "description": "The Gmail account to send from, one of the caller's connections. When omitted, the sending account is left unchanged. Null clears it, which is accepted only for a paused schedule that this change does not restart. An active schedule can only be moved to a connected account; a paused one may name any of the caller's accounts. An account that breaks these rules is rejected with sender_required."
           }
         },
         "anyOf": [
@@ -886,6 +927,63 @@
             "items": {
               "$ref": "#/components/schemas/Schedule"
             }
+          }
+        }
+      },
+      "ScheduleHistory": {
+        "type": "object",
+        "required": [
+          "history"
+        ],
+        "properties": {
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SendAttempt"
+            }
+          }
+        }
+      },
+      "SendAttempt": {
+        "type": "object",
+        "required": [
+          "id",
+          "scheduled_for",
+          "attempted_at",
+          "status",
+          "error_code"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scheduled_for": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The occurrence this attempt was for."
+          },
+          "attempted_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the attempt was recorded."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "sent",
+              "failed",
+              "deferred",
+              "skipped"
+            ],
+            "description": "deferred means Gmail's sending limit was reached and the email will be tried again later."
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Machine-readable reason, for example gmail_quota_deferred or invalid_grant. Null when there is no error. New codes may be added."
           }
         }
       },

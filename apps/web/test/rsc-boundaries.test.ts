@@ -5,7 +5,7 @@ import * as React from "react";
 import { type ComponentProps, createElement } from "react";
 import { renderToString } from "react-dom/server";
 import ts from "typescript";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import Analytics from "../components/Analytics";
 import ConfirmForm from "../components/ConfirmForm";
 import DashboardNotices from "../components/DashboardNotices";
@@ -13,6 +13,7 @@ import { HeaderMenu } from "../components/HeaderMenu";
 import ScheduleEditor from "../components/ScheduleEditor";
 import ScheduleList from "../components/ScheduleList";
 import SchedulePauseButton from "../components/SchedulePauseButton";
+import { PERSONAL_CONNECTION_ID, WORK_CONNECTION_ID } from "./support";
 
 type HasFunction<T> = T extends (...args: never[]) => unknown
   ? true
@@ -25,36 +26,6 @@ type HasFunction<T> = T extends (...args: never[]) => unknown
         ? true
         : false
       : false;
-type Assert<T extends true> = T;
-
-type ScheduleEditorPropsAreDataOnly = Assert<
-  HasFunction<ComponentProps<typeof ScheduleEditor>> extends false
-    ? true
-    : false
->;
-type ScheduleListPropsAreDataOnly = Assert<
-  HasFunction<ComponentProps<typeof ScheduleList>> extends false ? true : false
->;
-type ConfirmFormPropsAreDataOnly = Assert<
-  HasFunction<ComponentProps<typeof ConfirmForm>> extends false ? true : false
->;
-type SchedulePauseButtonPropsAreDataOnly = Assert<
-  HasFunction<ComponentProps<typeof SchedulePauseButton>> extends false
-    ? true
-    : false
->;
-type DashboardNoticesPropsAreDataOnly = Assert<
-  HasFunction<ComponentProps<typeof DashboardNotices>> extends false
-    ? true
-    : false
->;
-
-type HeaderMenuPropsAreDataOnly = Assert<
-  HasFunction<ComponentProps<typeof HeaderMenu>> extends false ? true : false
->;
-type AnalyticsPropsAreDataOnly = Assert<
-  HasFunction<ComponentProps<typeof Analytics>> extends false ? true : false
->;
 
 vi.stubGlobal("React", React);
 
@@ -94,13 +65,13 @@ const listProps: ComponentProps<typeof ScheduleList> = {
       status: "active",
       next_send_at: "2026-10-19T04:15:00.000Z",
       finished: null,
-      gmail_connection_id: "11111111-1111-4111-8111-111111111111",
+      gmail_connection_id: PERSONAL_CONNECTION_ID,
       sender: { email: "owner@gmail.com", status: "connected" },
     },
   ],
   accounts: [
     {
-      id: "11111111-1111-4111-8111-111111111111",
+      id: PERSONAL_CONNECTION_ID,
       email: "owner@gmail.com",
       status: "connected",
     },
@@ -114,7 +85,7 @@ const confirmFormProps: ComponentProps<typeof ConfirmForm> = {
   description: "Its 1 schedule will pause.",
   confirmLabel: "Disconnect",
   pendingLabel: "Disconnecting…",
-  action: "/api/gmail/disconnect?id=11111111-1111-4111-8111-111111111111",
+  action: `/api/gmail/disconnect?id=${PERSONAL_CONNECTION_ID}`,
   tone: "danger",
 };
 const pauseButtonProps: ComponentProps<typeof SchedulePauseButton> = {
@@ -241,21 +212,28 @@ function functionPropsInPage(pagePath: string): string[] {
 
 describe("server/client prop boundaries", () => {
   it("keeps client component props data-only at compile time", () => {
-    const editorPropsAreDataOnly: ScheduleEditorPropsAreDataOnly = true;
-    const listPropsAreDataOnly: ScheduleListPropsAreDataOnly = true;
-    const confirmFormPropsAreDataOnly: ConfirmFormPropsAreDataOnly = true;
-    const pauseButtonPropsAreDataOnly: SchedulePauseButtonPropsAreDataOnly = true;
-    const noticesPropsAreDataOnly: DashboardNoticesPropsAreDataOnly = true;
-    const headerMenuPropsAreDataOnly: HeaderMenuPropsAreDataOnly = true;
-    const analyticsPropsAreDataOnly: AnalyticsPropsAreDataOnly = true;
-
-    expect(editorPropsAreDataOnly).toBe(true);
-    expect(listPropsAreDataOnly).toBe(true);
-    expect(confirmFormPropsAreDataOnly).toBe(true);
-    expect(pauseButtonPropsAreDataOnly).toBe(true);
-    expect(noticesPropsAreDataOnly).toBe(true);
-    expect(headerMenuPropsAreDataOnly).toBe(true);
-    expect(analyticsPropsAreDataOnly).toBe(true);
+    // Checked by `pnpm typecheck`: a function prop makes HasFunction true.
+    expectTypeOf<
+      HasFunction<ComponentProps<typeof ScheduleEditor>>
+    >().toEqualTypeOf<false>();
+    expectTypeOf<
+      HasFunction<ComponentProps<typeof ScheduleList>>
+    >().toEqualTypeOf<false>();
+    expectTypeOf<
+      HasFunction<ComponentProps<typeof ConfirmForm>>
+    >().toEqualTypeOf<false>();
+    expectTypeOf<
+      HasFunction<ComponentProps<typeof SchedulePauseButton>>
+    >().toEqualTypeOf<false>();
+    expectTypeOf<
+      HasFunction<ComponentProps<typeof DashboardNotices>>
+    >().toEqualTypeOf<false>();
+    expectTypeOf<
+      HasFunction<ComponentProps<typeof HeaderMenu>>
+    >().toEqualTypeOf<false>();
+    expectTypeOf<
+      HasFunction<ComponentProps<typeof Analytics>>
+    >().toEqualTypeOf<false>();
   });
 
   it("round-trips representative client component props through JSON", () => {
@@ -295,7 +273,7 @@ describe("server/client prop boundaries", () => {
         accounts: [
           ...listProps.accounts,
           {
-            id: "22222222-2222-4222-8222-222222222222",
+            id: WORK_CONNECTION_ID,
             email: "work@company.test",
             status: "needs_reconnect",
           },
@@ -368,7 +346,7 @@ describe("server/client prop boundaries", () => {
         accounts: [
           ...listProps.accounts,
           {
-            id: "22222222-2222-4222-8222-222222222222",
+            id: WORK_CONNECTION_ID,
             email: "work@company.test",
             status: "connected",
           },
@@ -394,7 +372,7 @@ describe("server/client prop boundaries", () => {
     expect(confirmForm).toContain("Disconnect owner@gmail.com?");
     expect(confirmForm).toContain("Its 1 schedule will pause.");
     expect(confirmForm).toContain(
-      'action="/api/gmail/disconnect?id=11111111-1111-4111-8111-111111111111"',
+      `action="/api/gmail/disconnect?id=${PERSONAL_CONNECTION_ID}"`,
     );
     const pauseButton = renderToString(
       createElement(SchedulePauseButton, pauseButtonProps),

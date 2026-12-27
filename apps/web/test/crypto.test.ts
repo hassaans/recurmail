@@ -1,8 +1,8 @@
-import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { decryptRefreshToken, encryptRefreshToken } from "../lib/crypto";
+import { testEncryptionKey } from "./support";
 
-const key = randomBytes(32).toString("base64");
+const key = testEncryptionKey();
 const token = "fake-refresh-token-for-tests";
 
 describe("server refresh-token encryption", () => {
@@ -32,24 +32,18 @@ describe("server refresh-token encryption", () => {
   it("rejects the wrong key", () => {
     const encrypted = encryptRefreshToken(token, key, "user-a");
     expect(() =>
-      decryptRefreshToken(
-        encrypted,
-        randomBytes(32).toString("base64"),
-        "user-a",
-      ),
+      decryptRefreshToken(encrypted, testEncryptionKey(), "user-a"),
     ).toThrow();
   });
 
-  it.each([
-    "",
-    "bad-key",
-    randomBytes(16).toString("base64"),
-    randomBytes(33).toString("base64"),
-  ])("rejects invalid keys without echoing them", (badKey) => {
-    expect(() => encryptRefreshToken(token, badKey, "user-a")).toThrow(
-      "TOKEN_ENCRYPTION_KEY must be base64 encoding exactly 32 bytes",
-    );
-  });
+  it.each(["", "bad-key", testEncryptionKey(16), testEncryptionKey(33)])(
+    "rejects invalid keys without echoing them",
+    (badKey) => {
+      expect(() => encryptRefreshToken(token, badKey, "user-a")).toThrow(
+        "TOKEN_ENCRYPTION_KEY must be base64 encoding exactly 32 bytes",
+      );
+    },
+  );
 
   it.each(["", "v0.a.b.c", "v1.a.b.c", "v1.a.b.c.extra"])(
     "rejects malformed ciphertext",
