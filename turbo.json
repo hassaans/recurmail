@@ -1,17 +1,7 @@
 {
   "$schema": "https://turbo.build/schema.json",
-  "globalPassThroughEnv": [
-    "SENDER_CRON_SECRET",
-    "RESEND_API_KEY",
-    "RECONNECT_EMAIL_FROM",
-    "ADMIN_EMAILS",
-    "SENTRY_CRON_MONITOR_SLUG",
-    "SENTRY_DSN",
-    "SUPABASE_SECRET_KEY",
-    "SUPABASE_SECRET_KEYS",
-    "RECURMAIL_E2E_WEB_PORT",
-    "RECURMAIL_E2E_FAKE_PORT"
-  ],
+  "globalDependencies": ["tsconfig.json"],
+  "globalPassThroughEnv": ["ADMIN_EMAILS", "SENTRY_DSN", "SUPABASE_SECRET_KEY"],
   "tasks": {
     "typecheck": {
       "dependsOn": ["^typecheck"],

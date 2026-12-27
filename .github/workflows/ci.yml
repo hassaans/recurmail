@@ -24,15 +24,17 @@ jobs:
     runs-on: [self-hosted, macos, teammesh-macos]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.18.3
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile --store-dir "$HOME/Library/Caches/pnpm-store"
       - run: pnpm typecheck
+      - name: Typecheck the browser tests
+        run: pnpm exec tsc -p e2e/tsconfig.json --noEmit
       - run: pnpm lint
       - run: pnpm test
       - name: Build the web app
@@ -88,6 +90,15 @@ jobs:
           # Allow headroom for on-demand next dev compilation under background macOS runner QoS.
           RECURMAIL_E2E_WEB_PORT="$web_port" RECURMAIL_E2E_FAKE_PORT="$fake_port" \
             pnpm exec playwright test --config=e2e/playwright.config.ts --timeout=60000
+      - name: Upload Playwright traces and web server log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-results-${{ github.run_attempt }}
+          # Holds the Playwright traces and web-server.log.
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   database-tests:
     name: Database tests
@@ -95,9 +106,9 @@ jobs:
     runs-on: [self-hosted, linux, teammesh-linux]
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Supabase CLI
-        uses: supabase/setup-cli@v1
+        uses: supabase/setup-cli@1dedf2c611547ede7232d26866dd3c56ab903bbb # v1.7.3
         with:
           version: 2.120.0
       - name: Clean any leftover Supabase containers
@@ -129,27 +140,30 @@ jobs:
             'http://127.0.0.1:54321/rest/v1/rpc/get_admin_metrics')
           test "$status" = 200
       - name: Run pgTAP database tests
-        run: supabase test db supabase/tests/rls.test.sql
-      - name: Run sender database tests
-        run: supabase test db supabase/tests/sender.test.sql
-      - name: Run sender recovery database tests
-        run: supabase test db supabase/tests/sender-recovery.test.sql
-      - name: Run reconnect outbox database tests
-        run: supabase test db supabase/tests/reconnect-outbox.test.sql
-      - name: Run test send database tests
-        run: supabase test db supabase/tests/test-send.test.sql
-      - name: Run multiple Gmail account database tests
-        run: supabase test db supabase/tests/multiple-accounts.test.sql
-      - name: Run analytics database tests
-        run: supabase test db supabase/tests/analytics.test.sql
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          test_files=(supabase/tests/*.test.sql)
+          if [ "${#test_files[@]}" -eq 0 ]; then
+            echo "No pgTAP files matched supabase/tests/*.test.sql."
+            exit 1
+          fi
+          for test_file in "${test_files[@]}"; do
+            echo "::group::$test_file"
+            supabase test db "$test_file"
+            echo "::endgroup::"
+          done
       - name: Verify concurrent sender claims
         run: bash supabase/tests/sender-concurrency.sh
       - name: Set up Deno
-        uses: denoland/setup-deno@v2
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.9.6
+      - name: Typecheck the sender Edge Function
+        run: deno check --node-modules-dir=none --lock=supabase/functions/deno.lock --import-map=supabase/functions/import_map.json supabase/functions/send-due/index.ts supabase/functions/send-due/*_test.ts
       - name: Run sender Edge Function tests
-        run: deno test --no-check --node-modules-dir=none --lock=supabase/functions/deno.lock --allow-env --allow-read --allow-net --allow-run --import-map=supabase/functions/import_map.json supabase/functions/send-due
+        run: deno test --node-modules-dir=none --lock=supabase/functions/deno.lock --allow-env --allow-read --allow-net --allow-run --import-map=supabase/functions/import_map.json supabase/functions/send-due
       - name: Stop Supabase database and API
         if: always()
         run: supabase stop --no-backup || true
@@ -160,13 +174,21 @@ jobs:
     runs-on: [self-hosted, linux, teammesh-linux]
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Reject tracked files that .gitignore excludes
+        run: |
+          ignored=$(git ls-files -ci --exclude-standard)
+          if [ -n "$ignored" ]; then
+            echo "These tracked files match .gitignore:"
+            echo "$ignored"
+            exit 1
+          fi
       # Persistent Linux runner keeps /tmp across jobs; gitleaks-action@v3 fails if /tmp/gitleaks.tmp exists.
       - name: Clean stale Gitleaks temp files
         run: rm -rf /tmp/gitleaks.tmp /tmp/gitleaks-*
-      - uses: gitleaks/gitleaks-action@v3
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: false
@@ -174,8 +196,17 @@ jobs:
       - name: Check workflows
         run: |
           if ! command -v actionlint >/dev/null 2>&1; then
+            # Checksums come from the release's actionlint_1.7.7_checksums.txt.
+            case "$(uname -m)" in
+              aarch64|arm64) arch=arm64; checksum=401942f9c24ed71e4fe71b76c7d638f66d8633575c4016efd2977ce7c28317d0 ;;
+              x86_64|amd64) arch=amd64; checksum=023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757 ;;
+              *) echo "No pinned actionlint build for $(uname -m)."; exit 1 ;;
+            esac
+            archive="$RUNNER_TEMP/actionlint.tar.gz"
+            curl -fsSL -o "$archive" "https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_${arch}.tar.gz"
+            echo "$checksum  $archive" | sha256sum --check --strict -
             mkdir -p "$RUNNER_TEMP/bin"
-            bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7 "$RUNNER_TEMP/bin"
+            tar -xzf "$archive" -C "$RUNNER_TEMP/bin" actionlint
             export PATH="$RUNNER_TEMP/bin:$PATH"
           fi
           actionlint
