@@ -26,7 +26,7 @@ docs/         project documentation
 
 ## Quick start
 
-Requires Node.js 20.9+ and pnpm 10.18.3.
+Requires Node.js 22.12+ and pnpm 10.18.3.
 
 ```sh
 pnpm install
