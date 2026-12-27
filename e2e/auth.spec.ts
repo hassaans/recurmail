@@ -1,14 +1,51 @@
 import { createDecipheriv } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { expect, type Page } from "@playwright/test";
+import { type BrowserContext, expect, type Page } from "@playwright/test";
 import {
   appOrigin,
   fakeSupabaseUrl,
   test,
   testEncryptionKey,
   testSessionCookie,
+  webPort,
 } from "./fixtures/auth";
+
+/** Everything this run's web server has printed (fixtures/web-server.mjs). */
+const serverLog = () =>
+  readFile(
+    resolve(__dirname, `../test-results/web-server-${webPort}.log`),
+    "utf8",
+  );
+
+/** Opens a v1 envelope: `aad` is what it was bound to when it was sealed. */
+function decrypt(envelope: string, aad: string): string {
+  const [, iv, tag, ciphertext] = envelope.split(".");
+  const decipher = createDecipheriv(
+    "aes-256-gcm",
+    Buffer.from(testEncryptionKey, "base64"),
+    Buffer.from(iv, "base64url"),
+  );
+  decipher.setAAD(Buffer.from(aad));
+  decipher.setAuthTag(Buffer.from(tag, "base64url"));
+  return Buffer.concat([
+    decipher.update(Buffer.from(ciphertext, "base64url")),
+    decipher.final(),
+  ]).toString();
+}
+
+/** The session sealed in the browser's rm_session cookie. */
+async function openSessionCookie(context: BrowserContext) {
+  const cookie = (await context.cookies()).find(
+    ({ name }) => name === "rm_session",
+  );
+  if (!cookie) throw new Error("rm_session is not set");
+  return JSON.parse(decrypt(cookie.value, "session")) as {
+    accessToken: string;
+    refreshToken: string;
+    expiresAt: number;
+  };
+}
 
 async function useFakeGoogleSignin(page: Page) {
   await page.route("**/auth/signin", async (route) => {
@@ -209,17 +246,30 @@ test("an expired Supabase session refreshes through the server and a forged sess
   context,
   scenario,
 }) => {
-  await context.addCookies([
-    testSessionCookie(
-      scenario.owner.accessToken,
-      0,
-      scenario.owner.refreshToken,
-    ),
-  ]);
-  await page.goto("/dashboard");
-  await expect(
-    page.getByText(`Signed in as ${scenario.owner.email}`),
-  ).toBeVisible();
+  const { accessToken, refreshToken, email } = scenario.owner;
+  // Loads the dashboard with an expired session holding this refresh token.
+  const visitExpired = async (token: string) => {
+    await context.addCookies([testSessionCookie(accessToken, 0, token)]);
+    await page.goto("/dashboard");
+  };
+  await visitExpired(refreshToken);
+  await expect(page.getByText(`Signed in as ${email}`)).toBeVisible();
+  // Supabase rotates the token on every refresh, so the cookie must hold the
+  // new one: it is the only one that works next time.
+  const first = await openSessionCookie(context);
+  expect(first.refreshToken).toMatch(/^fake-secret-session-refresh-/);
+  expect(first.refreshToken).not.toBe(refreshToken);
+  expect(first.expiresAt).toBeGreaterThan(Date.now());
+  await visitExpired(first.refreshToken);
+  await expect(page.getByText(`Signed in as ${email}`)).toBeVisible();
+  const second = await openSessionCookie(context);
+  expect(second.refreshToken).not.toBe(first.refreshToken);
+  // A token that was already used is refused, and the session is cleared.
+  await visitExpired(first.refreshToken);
+  await expect(page).toHaveURL(`${appOrigin}/dashboard?auth=failed`);
+  expect(
+    (await context.cookies()).some((cookie) => cookie.name === "rm_session"),
+  ).toBe(false);
   await context.addCookies([
     { name: "rm_session", value: "forged", url: appOrigin },
   ]);
@@ -312,20 +362,9 @@ test("signed-in Connect Gmail exchanges PKCE, encrypts the row, then Disconnect 
     status: "connected",
   });
   expect(JSON.stringify(row)).not.toContain(scenario.gmailRefreshToken);
-  const [, iv, tag, ciphertext] = row.encrypted_refresh_token.split(".");
-  const decipher = createDecipheriv(
-    "aes-256-gcm",
-    Buffer.from(testEncryptionKey, "base64"),
-    Buffer.from(iv, "base64url"),
+  expect(decrypt(row.encrypted_refresh_token, scenario.owner.id)).toBe(
+    scenario.gmailRefreshToken,
   );
-  decipher.setAAD(Buffer.from(scenario.owner.id));
-  decipher.setAuthTag(Buffer.from(tag, "base64url"));
-  expect(
-    Buffer.concat([
-      decipher.update(Buffer.from(ciphertext, "base64url")),
-      decipher.final(),
-    ]).toString(),
-  ).toBe(scenario.gmailRefreshToken);
   expect(connected.schedules).toEqual(before.schedules);
   // A schedule created now sends from the only connected account.
   // Disconnecting that account pauses it and leaves every other row alone.
@@ -399,15 +438,10 @@ test("signed-in Connect Gmail exchanges PKCE, encrypts the row, then Disconnect 
   ).toEqual(before.schedules);
   expect(browserTokenRequests).toEqual([]);
   expect(codes).toHaveLength(2);
-  await expect
-    .poll(async () =>
-      readFile(resolve(__dirname, "../test-results/web-server.log"), "utf8"),
-    )
-    .toContain("/api/gmail/disconnect");
-  const logs = await readFile(
-    resolve(__dirname, "../test-results/web-server.log"),
-    "utf8",
-  );
+  await expect.poll(serverLog).toContain("/api/gmail/disconnect");
+  const logs = await serverLog();
+  // The percent-encoded address does reach the log today; the next test
+  // records that defect.
   for (const secret of [
     ...secrets,
     ...codes,
@@ -416,6 +450,40 @@ test("signed-in Connect Gmail exchanges PKCE, encrypts the row, then Disconnect 
     testEncryptionKey,
   ])
     expect(logs).not.toContain(secret);
+});
+
+test("the server log never holds the owner's address, raw or percent-encoded", async ({
+  page,
+  context,
+  scenario,
+}) => {
+  const { accessToken, refreshToken, email } = scenario.owner;
+  await context.addCookies([
+    testSessionCookie(accessToken, undefined, refreshToken),
+  ]);
+  await page.goto("/dashboard");
+  await page
+    .getByRole("button", { name: "Connect Gmail", exact: true })
+    .click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Connected " }),
+  ).toContainText(`Connected ${email}.`);
+  // The log is written in request order, so once a later request shows up in
+  // it, the landing page above has been logged too.
+  await page.goto(`/dashboard?after=${scenario.id}`);
+  await expect.poll(serverLog).toContain(`after=${scenario.id}`);
+  const logs = await serverLog();
+  expect(logs).not.toContain(email);
+  // KNOWN DEFECT (audit E2E-03): connecting and disconnecting Gmail redirect
+  // to /dashboard?gmail=...&email=<encoded address> (lib/gmail-flow.ts), and
+  // `next dev` logs the whole query string. Anything else that records URLs
+  // would hold the address as well. The fix is to take the address out of
+  // the query string, in a follow-up once PR #46 has merged.
+  // Only the line below may fail: a failure above still fails the test, and
+  // when the fix lands this reports "expected to fail, but passed", which is
+  // the cue to delete this call.
+  test.fail(true, "the dashboard query string carries the encoded address");
+  expect(logs).not.toContain(encodeURIComponent(email));
 });
 
 test("Gmail mutation routes reject GET and cross-origin requests", async ({

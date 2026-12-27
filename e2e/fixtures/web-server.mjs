@@ -1,13 +1,15 @@
 import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync } from "node:fs";
 
+const port = process.env.RECURMAIL_E2E_WEB_PORT?.trim() || "3100";
 // Capture the actual application output so browser tests can check for leaks.
+// The port is in the name so a test never reads another server's log. CI
+// uploads this directory when a run fails.
 const directory = new URL("../../test-results/", import.meta.url);
 mkdirSync(directory, { recursive: true });
-const log = createWriteStream(new URL("web-server.log", directory), {
+const log = createWriteStream(new URL(`web-server-${port}.log`, directory), {
   flags: "w",
 });
-const port = process.env.RECURMAIL_E2E_WEB_PORT?.trim() || "3100";
 const child = spawn(
   "pnpm",
   [
