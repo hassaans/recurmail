@@ -1,10 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   loadAcquisition,
   loadAdminMetrics,
   validSummary,
 } from "../lib/admin-metrics";
 import { sessionCookie } from "../lib/auth-flow";
+import {
+  cookiePair,
+  silenceConsoleErrorEachTest,
+  testEncryptionKey,
+} from "./support";
 
 const metrics = {
   signed_up_users: 12,
@@ -18,9 +23,7 @@ const metrics = {
 };
 const env = {
   ADMIN_EMAILS: "owner@example.com",
-  TOKEN_ENCRYPTION_KEY: Buffer.from(new Uint8Array(32).fill(1)).toString(
-    "base64",
-  ),
+  TOKEN_ENCRYPTION_KEY: testEncryptionKey(),
   SUPABASE_URL: "https://db.example.test",
   SUPABASE_PUBLISHABLE_KEY: "publishable",
   SUPABASE_SECRET_KEY: "sb_secret_admin",
@@ -30,15 +33,17 @@ function ownerRequest() {
   const request = new Request("https://recurmail.com/admin");
   request.headers.set(
     "cookie",
-    sessionCookie(
-      {
-        accessToken: "access",
-        refreshToken: "refresh",
-        expiresAt: Date.now() + 60_000,
-      },
-      env.TOKEN_ENCRYPTION_KEY,
-      "https://recurmail.com",
-    ).split(";")[0],
+    cookiePair(
+      sessionCookie(
+        {
+          accessToken: "access",
+          refreshToken: "refresh",
+          expiresAt: Date.now() + 60_000,
+        },
+        env.TOKEN_ENCRYPTION_KEY,
+        "https://recurmail.com",
+      ),
+    ),
   );
   return request;
 }
@@ -80,10 +85,7 @@ describe("owner admin metrics", () => {
 });
 
 describe("owner acquisition summary", () => {
-  beforeEach(() => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-  });
-  afterEach(() => vi.restoreAllMocks());
+  silenceConsoleErrorEachTest();
 
   const summary = {
     days: 7,

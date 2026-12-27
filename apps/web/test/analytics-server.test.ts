@@ -1,5 +1,4 @@
-import { randomBytes } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AnalyticsEventRow } from "../lib/analytics-events";
 import {
   createServerAnalytics,
@@ -14,10 +13,17 @@ import {
 } from "../lib/analytics-store";
 import { createAuthHandlers, sessionCookie } from "../lib/auth-flow";
 import { describeSchedule } from "../lib/schedules";
+import {
+  cookiePair,
+  OWNER_USER_ID,
+  silenceConsoleErrorEachTest,
+  TEST_ORIGIN,
+  testEncryptionKey,
+} from "./support";
 
-const origin = "https://app.test";
-const key = randomBytes(32).toString("base64");
-const userId = "00000000-0000-4000-8000-000000000051";
+const origin = TEST_ORIGIN;
+const key = testEncryptionKey();
+const userId = OWNER_USER_ID;
 const user = { id: userId, email: "owner@gmail.com" };
 const browser =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
@@ -32,10 +38,7 @@ const firstTouch = {
   first_seen_at: "2026-10-16T08:00:00.000Z",
 };
 
-beforeEach(() => {
-  vi.spyOn(console, "error").mockImplementation(() => {});
-});
-afterEach(() => vi.restoreAllMocks());
+silenceConsoleErrorEachTest();
 
 function store() {
   return {
@@ -314,7 +317,7 @@ describe("sign-up and sign-in events", () => {
       const state = new URL(
         start.headers.get("location") ?? origin,
       ).searchParams.get("state");
-      const cookie = start.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const cookie = cookiePair(start.headers.get("set-cookie"));
       return handlers.callback(
         new Request(`${origin}/auth/callback?state=${state}&code=code`, {
           headers: { Cookie: `${cookie}; ${browserCookies}` },
@@ -397,11 +400,13 @@ describe("sign-up and sign-in events", () => {
   it("records sign-out with the user from the sealed session", async () => {
     const f = fixture({ id: userId, email: "owner@gmail.com" });
     const token = `${Buffer.from("{}").toString("base64url")}.${Buffer.from(JSON.stringify({ sub: userId, email: "owner@gmail.com" })).toString("base64url")}.sig`;
-    const cookie = sessionCookie(
-      { accessToken: token, refreshToken: "r", expiresAt: 10000 },
-      key,
-      origin,
-    ).split(";")[0];
+    const cookie = cookiePair(
+      sessionCookie(
+        { accessToken: token, refreshToken: "r", expiresAt: 10000 },
+        key,
+        origin,
+      ),
+    );
     const response = await f.handlers.signout(
       new Request(`${origin}/auth/signout`, {
         method: "POST",

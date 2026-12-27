@@ -1,5 +1,5 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
 import {
   ConnectionAddressConflictError,
   ConnectionLimitError,
@@ -10,19 +10,24 @@ import {
 import { decryptRefreshToken, encryptRefreshToken } from "../lib/crypto";
 import { createGmailHandlers } from "../lib/gmail-flow";
 import { createGoogleProvider, isWorkspaceAddress } from "../lib/google";
+import {
+  cookiePair,
+  PERSONAL_CONNECTION_ID,
+  silenceConsoleErrorEachTest,
+  TEST_ORIGIN,
+  testEncryptionKey,
+  WORK_CONNECTION_ID,
+} from "./support";
 
-const origin = "https://app.test";
-const key = randomBytes(32).toString("base64");
+const origin = TEST_ORIGIN;
+const key = testEncryptionKey();
 const owner = { id: "owner", email: "owner@gmail.com" };
 const work = "work@company.test";
 const ids = {
-  personal: "11111111-1111-4111-8111-111111111111",
-  work: "22222222-2222-4222-8222-222222222222",
+  personal: PERSONAL_CONNECTION_ID,
+  work: WORK_CONNECTION_ID,
 };
-beforeEach(() => {
-  vi.spyOn(console, "error").mockImplementation(() => {});
-});
-afterEach(() => vi.restoreAllMocks());
+silenceConsoleErrorEachTest();
 const request = (
   path: string,
   cookie?: string,
@@ -147,7 +152,7 @@ function fixture() {
   });
   const start = async (id?: string) => {
     const response = await handlers.connect(connectRequest(id));
-    const cookie = response.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const cookie = cookiePair(response.headers.get("set-cookie"));
     const location = new URL(response.headers.get("location") ?? origin);
     const state = location.searchParams.get("state");
     return { response, cookie, state, location };

@@ -1,12 +1,17 @@
-import { randomBytes } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { sessionCookie } from "../lib/auth-flow";
 import { encryptRefreshToken } from "../lib/crypto";
 import { createRuntime } from "../lib/runtime";
+import {
+  cookiePair,
+  silenceConsoleErrorEachTest,
+  TEST_ORIGIN,
+  testEncryptionKey,
+} from "./support";
 
 const config = {
-  origin: "https://app.test",
-  key: randomBytes(32).toString("base64"),
+  origin: TEST_ORIGIN,
+  key: testEncryptionKey(),
   supabaseUrl: "https://db.test",
   publishableKey: "fake-publishable",
   secretKey: "fake-secret",
@@ -30,14 +35,13 @@ const accountRequest = (confirmation = "delete", origin = config.origin) =>
     method: "POST",
     headers: {
       Origin: origin,
-      Cookie: session.split(";")[0],
+      Cookie: cookiePair(session),
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body: new URLSearchParams({ confirmation }),
   });
 
-beforeEach(() => vi.spyOn(console, "error").mockImplementation(() => {}));
-afterEach(() => vi.restoreAllMocks());
+silenceConsoleErrorEachTest();
 
 describe("account deletion", () => {
   it("revokes every connected account's Google token, deletes the auth user, and clears the session", async () => {
