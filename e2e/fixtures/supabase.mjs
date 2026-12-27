@@ -1542,6 +1542,37 @@ const server = createServer(async (req, res) => {
       if (index !== -1) rows.splice(index, 1);
       return reply(204);
     }
+    if (
+      url.pathname === "/rest/v1/gmail_connections" &&
+      req.method === "GET" &&
+      url.searchParams.has("or")
+    ) {
+      // The one read across users: does a connection hold this Google
+      // account, by id, or by address when the row has no id?
+      const filter = url.searchParams.get("or");
+      const value = (name) =>
+        filter.match(new RegExp(`${name}\\."([^"\\\\]*)"`))?.[1];
+      const sub = value("google_sub\\.eq");
+      const address = value("google_email\\.ilike")?.toLowerCase();
+      const except = url.searchParams.get("user_id");
+      if (
+        address === undefined ||
+        (except !== null && !except.startsWith("neq.")) ||
+        url.searchParams.get("select") !== "id" ||
+        url.searchParams.get("limit") !== "1"
+      )
+        return reply(400, { error: "unsupported account lookup" });
+      const held = [...scenarios.values()]
+        .flatMap((scenario) => [...scenario.connections.values()])
+        .find(
+          (row) =>
+            `neq.${row.user_id}` !== except &&
+            (sub === undefined || row.google_sub === null
+              ? row.google_email.toLowerCase() === address
+              : row.google_sub === sub),
+        );
+      return reply(200, held ? [{ id: held.id }] : []);
+    }
     const target = findUser(
       (user) => `eq.${user.id}` === url.searchParams.get("user_id"),
     );
