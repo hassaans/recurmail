@@ -1,6 +1,7 @@
 import "server-only";
 import { createAnalyticsStore } from "./analytics-store";
 import { readSession } from "./auth-flow";
+import { reportFailure } from "./report-error";
 import { createSupabaseAuth } from "./supabase-auth";
 
 export type AdminMetrics = {
@@ -140,8 +141,8 @@ export async function loadAcquisition(
         validSummary(await store.summary(days), days),
       ),
     );
-  } catch {
-    console.error("[ERROR] admin_acquisition_failed");
+  } catch (error) {
+    reportFailure("admin_acquisition_failed", error);
     return null;
   }
 }

@@ -23,6 +23,18 @@
       "preset": "recommended"
     }
   },
+  "overrides": [
+    {
+      "includes": ["e2e/**", "supabase/functions/**"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noUndeclaredEnvVars": "off"
+          }
+        }
+      }
+    }
+  ],
   "javascript": {
     "formatter": {
       "quoteStyle": "double",

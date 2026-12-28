@@ -23,6 +23,7 @@ import {
   type ClientEventBudget,
 } from "./analytics-store";
 import { readCookie, sameOrigin } from "./http";
+import { reportFailure } from "./report-error";
 
 /**
  * Recording from the route handlers. Every method swallows its own failures:
@@ -168,8 +169,8 @@ export function createServerAnalytics(config: {
           properties: input.properties ?? {},
         };
         await config.store.insertEvent(row);
-      } catch {
-        console.error("[ERROR] analytics_track_failed");
+      } catch (error) {
+        reportFailure("analytics_track_failed", error);
       }
     },
     async recordSignup(request, user, signedUpAt) {
@@ -188,8 +189,8 @@ export function createServerAnalytics(config: {
           signup_user_agent: details.user_agent,
         });
         return true;
-      } catch {
-        console.error("[ERROR] analytics_attribution_failed");
+      } catch (error) {
+        reportFailure("analytics_attribution_failed", error);
         return false;
       }
     },
@@ -279,8 +280,8 @@ export function createEventsHandler(config: {
         budget,
       );
       if (!stored) return reject(429, "Too many events");
-    } catch {
-      console.error("[ERROR] analytics_insert_failed");
+    } catch (error) {
+      reportFailure("analytics_insert_failed", error);
     }
     return noContent();
   };

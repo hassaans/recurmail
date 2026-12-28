@@ -193,9 +193,7 @@ test("adds a second Gmail account from Google's chooser, names it, and lets each
   await page
     .getByRole("button", { name: "Connect Gmail", exact: true })
     .click();
-  await expect(page).toHaveURL(
-    `${appOrigin}/dashboard?gmail=connected&email=${encodeURIComponent(scenario.owner.email)}`,
-  );
+  await expect(page).toHaveURL(`${appOrigin}/dashboard?gmail=connected`);
   await expect(notice(page, "Connected ")).toContainText(
     `Connected ${scenario.owner.email}. RecurMail can send your scheduled emails from it.`,
   );
@@ -210,9 +208,7 @@ test("adds a second Gmail account from Google's chooser, names it, and lets each
   await page
     .getByRole("button", { name: "Add another Gmail account", exact: true })
     .click();
-  await expect(page).toHaveURL(
-    `${appOrigin}/dashboard?gmail=connected&email=${encodeURIComponent(scenario.workEmail)}`,
-  );
+  await expect(page).toHaveURL(`${appOrigin}/dashboard?gmail=connected`);
   await expect(notice(page, "Connected ")).toContainText(
     `Connected ${scenario.workEmail}.`,
   );
@@ -430,9 +426,7 @@ test("disconnecting one account pauses only its schedules and the other account 
     `RecurMail will give up its permission to send from ${scenario.workEmail} and remove it from your account. 1 schedule will pause until you choose another account for it.`,
   );
   await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
-  await expect(page).toHaveURL(
-    `${appOrigin}/dashboard?gmail=disconnected&email=${encodeURIComponent(scenario.workEmail)}`,
-  );
+  await expect(page).toHaveURL(`${appOrigin}/dashboard?gmail=disconnected`);
   await expect(notice(page, "Disconnected ")).toContainText(
     `Disconnected ${scenario.workEmail}. Its schedules are paused.`,
   );
@@ -536,9 +530,7 @@ test("reconnecting saves whichever account Google granted, then re-granting the 
   const other = `other-${scenario.reconnect.id}@gmail.com`;
   await grant(request, scenario, other);
   await hinted.getByRole("button", { name: "Reconnect", exact: true }).click();
-  await expect(page).toHaveURL(
-    `${appOrigin}/dashboard?gmail=connected&email=${encodeURIComponent(other)}`,
-  );
+  await expect(page).toHaveURL(`${appOrigin}/dashboard?gmail=connected`);
   await expect(notice(page, "Connected ")).toContainText(`Connected ${other}.`);
   await expect(accountsRegion(page).getByRole("listitem")).toHaveCount(2);
   await expect(accountRow(page, other)).toContainText("Connected");
@@ -567,8 +559,9 @@ test("reconnecting saves whichever account Google granted, then re-granting the 
   // paused, as the banner said, until the user resumes it.
   await grant(request, scenario, scenario.reconnect.email);
   await hinted.getByRole("button", { name: "Reconnect", exact: true }).click();
-  await expect(page).toHaveURL(
-    `${appOrigin}/dashboard?gmail=connected&email=${encodeURIComponent(scenario.reconnect.email)}`,
+  await expect(page).toHaveURL(`${appOrigin}/dashboard?gmail=connected`);
+  await expect(notice(page, "Connected ")).toContainText(
+    `Connected ${scenario.reconnect.email}.`,
   );
   await expect(accountsRegion(page).getByRole("listitem")).toHaveCount(2);
   await expect(hinted).toContainText("Connected");
@@ -642,9 +635,7 @@ test("an account Google now reports under a new address keeps its row and schedu
   await page
     .getByRole("button", { name: "Add another Gmail account", exact: true })
     .click();
-  await expect(page).toHaveURL(
-    `${appOrigin}/dashboard?gmail=connected&email=${encodeURIComponent(renamed)}`,
-  );
+  await expect(page).toHaveURL(`${appOrigin}/dashboard?gmail=connected`);
   await expect(notice(page, "Connected ")).toContainText(
     `Connected ${renamed}.`,
   );
@@ -689,9 +680,7 @@ test("an account Google now reports under a new address keeps its row and schedu
   await page
     .getByRole("button", { name: "Add another Gmail account", exact: true })
     .click();
-  await expect(page).toHaveURL(
-    `${appOrigin}/dashboard?gmail=address_in_use&email=${encodeURIComponent(renamed)}`,
-  );
+  await expect(page).toHaveURL(`${appOrigin}/dashboard?gmail=address_in_use`);
   await expect(notice(page, "already connected")).toContainText(
     `${renamed} is already connected here as a different Google account. Disconnect that one first if you want to replace it.`,
   );

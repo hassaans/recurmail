@@ -9,7 +9,7 @@ import {
   type StoredConnection,
 } from "../lib/connections";
 import { decryptRefreshToken, encryptRefreshToken } from "../lib/crypto";
-import { createGmailHandlers } from "../lib/gmail-flow";
+import { createGmailHandlers, readGmailNotice } from "../lib/gmail-flow";
 import { createGoogleProvider, isWorkspaceAddress } from "../lib/google";
 import {
   cookiePair,
@@ -52,6 +52,29 @@ const connectRequest = (id?: string) =>
     },
     ...(id ? { body: new URLSearchParams({ id }).toString() } : {}),
   });
+
+const noticeCookies = (response: Response) =>
+  response.headers
+    .getSetCookie()
+    .filter((value) => value.startsWith("rm_gmail_notice="));
+// The redirect names only the outcome; the address is in the sealed cookie.
+function expectNotice(response: Response, status: string, email: string) {
+  expect(response.headers.get("location")).toBe(
+    `${origin}/dashboard?gmail=${status}`,
+  );
+  const cookies = noticeCookies(response);
+  expect(cookies).toHaveLength(1);
+  expect(decodeURIComponent(cookies[0])).not.toContain(email);
+  expect(
+    readGmailNotice(
+      request("/dashboard", cookiePair(cookies[0])),
+      key,
+      owner.id,
+      status,
+      1000,
+    ),
+  ).toBe(email);
+}
 
 type Saved = StoredConnection & { id: string };
 
@@ -322,9 +345,7 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
     const callback = await f.handlers.callback(
       request(`/api/gmail/callback?state=${state}&code=fake-code`, cookie),
     );
-    expect(callback.headers.get("location")).toBe(
-      `${origin}/dashboard?gmail=connected&email=owner%40gmail.com`,
-    );
+    expectNotice(callback, "connected", "owner@gmail.com");
     expect(callback.headers.get("set-cookie")).toContain("Max-Age=0");
     expect(f.connection()).toMatchObject({
       id: ids.personal,
@@ -346,9 +367,7 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
     const f = fixture();
     await f.connect(owner.email);
     const second = await f.connect(work, "fake-work-refresh");
-    expect(second.headers.get("location")).toBe(
-      `${origin}/dashboard?gmail=connected&email=work%40company.test`,
-    );
+    expectNotice(second, "connected", "work@company.test");
     expect(f.connections.map((row) => [row.id, row.google_email])).toEqual([
       [ids.personal, owner.email],
       [ids.work, work],
@@ -380,9 +399,7 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
     const callback = await f.handlers.callback(
       request(`/api/gmail/callback?state=${state}&code=fake-code`, cookie),
     );
-    expect(callback.headers.get("location")).toBe(
-      `${origin}/dashboard?gmail=connected&email=work%40company.test`,
-    );
+    expectNotice(callback, "connected", "work@company.test");
     expect(f.connections).toHaveLength(2);
     expect(f.connection(ids.work)).toMatchObject({ status: "connected" });
     expect(
@@ -406,9 +423,7 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
     const callback = await f.handlers.callback(
       request(`/api/gmail/callback?state=${state}&code=fake-code`, cookie),
     );
-    expect(callback.headers.get("location")).toBe(
-      `${origin}/dashboard?gmail=connected&email=work%40company.test`,
-    );
+    expectNotice(callback, "connected", "work@company.test");
     // The hinted account is untouched: still waiting for its own reconnect.
     expect(f.connection()).toMatchObject({
       google_email: owner.email,
@@ -433,9 +448,7 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
     const callback = await f.handlers.callback(
       request(`/api/gmail/callback?state=${state}&code=fake-code`, cookie),
     );
-    expect(callback.headers.get("location")).toBe(
-      `${origin}/dashboard?gmail=connected&email=new-name%40gmail.com`,
-    );
+    expectNotice(callback, "connected", "new-name@gmail.com");
     expect(f.connections).toHaveLength(2);
     expect(f.connection()).toMatchObject({
       google_email: "new-name@gmail.com",
@@ -467,9 +480,7 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
       "fake-refresh-other",
       "google-sub-someone-else",
     );
-    expect(callback.headers.get("location")).toBe(
-      `${origin}/dashboard?gmail=address_in_use&email=Owner%40gmail.com`,
-    );
+    expectNotice(callback, "address_in_use", "Owner@gmail.com");
     expect(callback.headers.get("set-cookie")).toMatch(/rm_gmail_state=;/);
     // The row that holds the address keeps its account, token and status.
     expect(f.connections).toHaveLength(1);
@@ -616,9 +627,7 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
     const result = await f.handlers.callback(
       request(`/api/gmail/callback?state=${state}&code=code`, cookie),
     );
-    expect(result.headers.get("location")).toBe(
-      `${origin}/dashboard?gmail=connected&email=owner%40gmail.com`,
-    );
+    expectNotice(result, "connected", "owner@gmail.com");
   });
 
   it.each(["connect", "disconnect"] as const)(
@@ -694,9 +703,7 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
     const disconnect = await f.handlers.disconnect(
       request(`/api/gmail/disconnect?id=${ids.personal}`, undefined, "POST"),
     );
-    expect(disconnect.headers.get("location")).toBe(
-      `${origin}/dashboard?gmail=disconnected&email=owner%40gmail.com`,
-    );
+    expectNotice(disconnect, "disconnected", "owner@gmail.com");
     expect(f.google.revoke).toHaveBeenCalledTimes(1);
     expect(f.google.revoke).toHaveBeenCalledWith("fake-gmail-refresh");
     expect(f.connections.map((row) => row.google_email)).toEqual([work]);
@@ -898,9 +905,7 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
       await f.connect(owner.email);
       f.shareWithOther();
       const response = await disconnect(f);
-      expect(response.headers.get("location")).toBe(
-        `${origin}/dashboard?gmail=disconnected&email=owner%40gmail.com`,
-      );
+      expectNotice(response, "disconnected", "owner@gmail.com");
       expect(f.google.revoke).not.toHaveBeenCalled();
       expect(f.connections.map((row) => row.user_id)).toEqual(["other"]);
       expect(f.schedules[0].status).toBe("paused");
@@ -923,9 +928,7 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
         await f.connect(owner.email);
         vi.mocked(f.store[method]).mockRejectedValue(new Error("fake-secret"));
         const response = await disconnect(f);
-        expect(response.headers.get("location")).toBe(
-          `${origin}/dashboard?gmail=disconnected&email=owner%40gmail.com`,
-        );
+        expectNotice(response, "disconnected", "owner@gmail.com");
         expect(f.google.revoke).not.toHaveBeenCalled();
         expect(f.connections).toEqual([]);
         expect(console.error).toHaveBeenCalledWith(
@@ -933,6 +936,96 @@ describe("Gmail connection HTTP flow with fake providers and persistence", () =>
         );
       },
     );
+  });
+});
+
+describe("the notice cookie that names the account", () => {
+  const read = (
+    value: string,
+    { userId = owner.id, status = "connected", now = 1000 } = {},
+  ) =>
+    readGmailNotice(
+      request("/dashboard", `rm_gmail_notice=${value}`),
+      key,
+      userId,
+      status,
+      now,
+    );
+  const sealed = async () => {
+    const [cookie] = noticeCookies(await fixture().connect(owner.email));
+    return cookiePair(cookie).slice("rm_gmail_notice=".length);
+  };
+
+  it("lives for a minute, out of reach of scripts, and is Secure on https only", async () => {
+    const f = fixture();
+    const [cookie] = noticeCookies(await f.connect(owner.email));
+    expect(cookie).toMatch(
+      /^rm_gmail_notice=v1\.[\w.-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=60; Secure$/,
+    );
+    const local = "http://localhost:3000";
+    const handlers = createGmailHandlers({
+      origin: local,
+      key,
+      store: f.store,
+      google: f.google,
+      authenticate: f.authenticate,
+    });
+    const response = await handlers.disconnect(
+      new Request(`${local}/api/gmail/disconnect?id=${ids.personal}`, {
+        method: "POST",
+        headers: { Origin: local },
+      }),
+    );
+    const [plain] = noticeCookies(response);
+    expect(plain).toContain("Max-Age=60");
+    expect(plain).not.toContain("Secure");
+  });
+
+  it("is read only by the same user, for the same outcome, until it expires", async () => {
+    const value = await sealed();
+    expect(read(value)).toBe(owner.email);
+    expect(read(value, { now: 60_999 })).toBe(owner.email);
+    expect(read(value, { now: 61_000 })).toBeNull();
+    expect(read(value, { userId: "other" })).toBeNull();
+    expect(read(value, { status: "disconnected" })).toBeNull();
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("falls back without reporting a fault when it is missing or altered", async () => {
+    const value = await sealed();
+    const flipped = value.slice(0, -2) + (value.endsWith("AA") ? "BB" : "AA");
+    for (const altered of ["", "forged", "v1.bad.notice.cookie", flipped])
+      expect(read(altered)).toBeNull();
+    expect(
+      readGmailNotice(request("/dashboard"), key, owner.id, "connected"),
+    ).toBeNull();
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("cannot be replaced by another envelope sealed for the same user", () => {
+    const payload = JSON.stringify({
+      status: "connected",
+      email: owner.email,
+      expiresAt: 61_000,
+    });
+    expect(read(encryptRefreshToken(payload, key, owner.id))).toBeNull();
+  });
+
+  it("is cleared by a later outcome that names no account", async () => {
+    const f = fixture();
+    const response = await f.handlers.disconnect(
+      request(
+        `/api/gmail/disconnect?id=${ids.personal}`,
+        `rm_gmail_notice=${await sealed()}`,
+        "POST",
+      ),
+    );
+    expect(response.headers.get("location")).toBe(
+      `${origin}/dashboard?gmail=disconnected`,
+    );
+    expect(noticeCookies(response)).toEqual([
+      "rm_gmail_notice=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+    ]);
   });
 });
 

@@ -9,6 +9,7 @@ import DashboardNotices, {
 import GmailAccounts from "../../components/GmailAccounts";
 import ScheduleList from "../../components/ScheduleList";
 import { MAX_GMAIL_CONNECTIONS } from "../../lib/connections";
+import { reportFailure } from "../../lib/report-error";
 import { configuredRuntime } from "../../lib/runtime";
 import { limitWarningText } from "../../lib/schedule-editor";
 import { finishedInfo } from "../../lib/schedule-finished";
@@ -80,7 +81,6 @@ function gmailMessage(
 
 type SearchParams = {
   gmail?: string;
-  email?: string;
   auth?: string;
   saved?: string;
   /** The schedule just saved, and its daily-limit forecast. */
@@ -90,9 +90,9 @@ type SearchParams = {
   max?: string;
 };
 
-// The notice repeats the address the server put in the redirect. Anything
+// The notice repeats the address the Gmail route sealed in its cookie. Anything
 // that does not look like one is dropped rather than echoed.
-function noticeEmail(value: string | undefined): string | null {
+function noticeEmail(value: string | null): string | null {
   return typeof value === "string" &&
     value.length <= 254 &&
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
@@ -108,10 +108,11 @@ export default async function Dashboard({
   const params = await searchParams;
   const runtime = configuredRuntime();
   const requestHeaders = await headers();
+  const dashboardRequest = new Request("http://dashboard.internal", {
+    headers: requestHeaders,
+  });
   const state = runtime
-    ? await runtime.dashboard(
-        new Request("http://dashboard.internal", { headers: requestHeaders }),
-      )
+    ? await runtime.dashboard(dashboardRequest)
     : { kind: "signed_out" as const };
   if (state.kind === "refresh") redirect("/auth/refresh");
   const user = state.kind === "signed_in" ? state.user : null;
@@ -145,11 +146,10 @@ export default async function Dashboard({
           id,
         );
         if (!history.ok) {
-          console.error(
-            "[ERROR] dashboard_sent_count_failed",
-            id,
-            history.status,
-          );
+          reportFailure("dashboard_sent_count_failed", undefined, {
+            schedule_id: id,
+            upstream_status: history.status,
+          });
           return null;
         }
         const entries = (await history.json()) as {
@@ -172,14 +172,23 @@ export default async function Dashboard({
         }),
       );
     } else {
-      console.error("[ERROR] dashboard_schedules_list_failed", response.status);
+      reportFailure("dashboard_schedules_list_failed", undefined, {
+        upstream_status: response.status,
+      });
       loadError = true;
     }
   }
 
   const notices: DashboardNotice[] = [];
   const gmailNotice = params.gmail
-    ? gmailMessage(params.gmail, noticeEmail(params.email))
+    ? gmailMessage(
+        params.gmail,
+        user && runtime
+          ? noticeEmail(
+              runtime.gmailNoticeEmail(dashboardRequest, user.id, params.gmail),
+            )
+          : null,
+      )
     : undefined;
   if (gmailNotice) notices.push(gmailNotice);
   if (params.auth === "failed")
