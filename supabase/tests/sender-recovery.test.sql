@@ -1,7 +1,7 @@
 create extension if not exists pgtap with schema extensions;
 
 begin;
-select plan(17);
+select plan(21);
 
 insert into auth.users (id, email, aud, role) values
   ('00000000-0000-4000-8000-000000000009', 'recovery@example.test', 'authenticated', 'authenticated');
@@ -18,15 +18,23 @@ select public.record_sender_failure('10000000-0000-4000-8000-000000000009', now(
 select is((select count(*) from public.send_log where schedule_id = '10000000-0000-4000-8000-000000000009' and error_code = 'post_send_store_failed'), 1::bigint, 'post-send store failure is recorded');
 select is((select status from public.schedules where id = '10000000-0000-4000-8000-000000000009'), 'sending', 'post-send failure log leaves the schedule for stale recovery');
 
-select is(
-  (select schedule_id from public.reclaim_stale_sending(interval '10 minutes')),
-  '10000000-0000-4000-8000-000000000009'::uuid,
-  'reclaims the stale sending schedule'
+create temporary table recovered on commit drop as
+  select * from public.reclaim_stale_sending(interval '10 minutes');
+select results_eq(
+  'select schedule_id from recovered',
+  $$values ('10000000-0000-4000-8000-000000000009'::uuid)$$,
+  'reclaims only the stale sending schedule'
 );
 select is(
+  (select claim_id from public.schedules where id = '10000000-0000-4000-8000-000000000009'),
+  (select claim_id from recovered),
+  'recovery stores the claim id it returns'
+);
+select isnt((select claim_id from recovered), null, 'recovery issues a claim id');
+select is(
   (select count(*) from public.reclaim_stale_sending(interval '10 minutes')),
-  1::bigint,
-  'fresh sending and non-sending schedules are excluded'
+  0::bigint,
+  'a second run cannot recover the same schedule straight away'
 );
 select is(
   (select count(*) from public.reclaim_stale_sending(interval '10 minutes') where schedule_id = '10000000-0000-4000-8000-000000000010'),
@@ -38,8 +46,19 @@ select is(
   0::bigint,
   'non-sending schedule is not returned'
 );
-select is((select status from public.schedules where id = '10000000-0000-4000-8000-000000000009'), 'sending', 'recovery selection does not change schedule status');
-select ok((select updated_at < now() - interval '19 minutes' from public.schedules where id = '10000000-0000-4000-8000-000000000009'), 'recovery selection does not change the stale claim timestamp');
+select is((select status from public.schedules where id = '10000000-0000-4000-8000-000000000009'), 'sending', 'recovery leaves the schedule in sending');
+select ok((select updated_at = now() from public.schedules where id = '10000000-0000-4000-8000-000000000009'), 'recovery restarts the 10 minutes before another run may take over');
+select public.complete_due_schedule('10000000-0000-4000-8000-000000000009', scheduled_for, 'failed', now() + interval '1 day', null, 'claim_expired', claim_id) from recovered;
+select results_eq(
+  $$select error_code from public.send_log where schedule_id = '10000000-0000-4000-8000-000000000009'$$,
+  $$values ('post_send_store_failed')$$,
+  'an outcome that was already logged is not logged again as expired'
+);
+select results_eq(
+  $$select status, next_send_at, claim_id from public.schedules where id = '10000000-0000-4000-8000-000000000009'$$,
+  $$values ('active', now() + interval '1 day', null::uuid)$$,
+  'recovery still advances the schedule'
+);
 select ok(not has_function_privilege('anon', 'public.reclaim_stale_sending(interval)', 'EXECUTE'), 'anon cannot reclaim sending schedules');
 select ok(not has_function_privilege('authenticated', 'public.reclaim_stale_sending(interval)', 'EXECUTE'), 'authenticated cannot reclaim sending schedules');
 select ok(has_function_privilege('service_role', 'public.reclaim_stale_sending(interval)', 'EXECUTE'), 'service_role can reclaim sending schedules');

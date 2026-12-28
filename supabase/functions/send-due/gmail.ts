@@ -30,10 +30,12 @@ export async function sendSchedule(
   config: { clientId: string; clientSecret: string; fetcher?: typeof fetch },
 ): Promise<string> {
   const fetcher = config.fetcher ?? fetch;
+  // Nothing has been sent until Google issues an access token, so a temporary
+  // token failure can be tried again without risking a duplicate email.
   const oauthTransportError = (error: unknown): never => {
     throw new GmailError(
       "oauth_transport_error",
-      "known",
+      "defer",
       error instanceof Error ? error.message : "OAuth transport error",
     );
   };
@@ -59,9 +61,11 @@ export async function sendSchedule(
   if (tokenBody.error === "invalid_grant")
     throw new GmailError("invalid_grant", "invalid_grant");
   if (!tokenResponse.ok || typeof tokenBody.access_token !== "string") {
+    const temporary =
+      tokenResponse.status === 429 || tokenResponse.status >= 500;
     throw new GmailError(
       `oauth_${String(tokenBody.error ?? tokenResponse.status)}`,
-      "known",
+      temporary ? "defer" : "known",
     );
   }
 

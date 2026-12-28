@@ -41,15 +41,17 @@ Deno.test("Supabase service requests send the secret key only as apikey", async 
   await store.claim(1);
   await store.claimReconnectNotices(1);
   await store.markReconnectNoticeSent("notice-1");
-  await store.markReconnectNoticeFailed("notice-1", "send_failed");
-  await store.reclaimStaleSending("2026-10-14T00:00:00.000Z");
+  await store.markReconnectNoticeFailed("notice-1", "resend_http_500");
+  await store.reclaimStaleSending("10 minutes");
   await store.recordFailure({
     scheduleId: "schedule-1",
+    claimId: "claim-1",
     scheduledFor: "2026-10-14T00:00:00.000Z",
     errorCode: "send_failed",
   });
   await store.complete({
     scheduleId: "schedule-1",
+    claimId: "claim-1",
     scheduledFor: "2026-10-14T00:00:00.000Z",
     status: "sent",
     nextSendAt: "2026-10-15T00:00:00.000Z",
@@ -142,11 +144,15 @@ Deno.test("Deno WebCrypto decrypts a token encrypted by the Node helper", async 
   assert(rejected, "owner AAD must reject a different user");
 });
 
+/** One second after the fixture schedule is due. */
+const justAfterDue = () => new Date("2026-10-14T17:00:01.000Z");
+
 const dueSchedule = (
   encrypted: string,
   userId = "user-interop-1",
 ): ClaimedSchedule => ({
   schedule_id: "schedule-1",
+  claim_id: "claim-1",
   user_id: userId,
   gmail_connection_id: "connection-1",
   scheduled_for: "2026-10-14T17:00:00.000Z",
@@ -300,6 +306,7 @@ Deno.test("fake Gmail HTTP E2E sends a MIME message and records sent send_log da
       [
         {
           scheduleId: "schedule-1",
+          claimId: "claim-1",
           scheduledFor: "2026-10-14T17:00:00.000Z",
           status: "sent",
           nextSendAt: "2026-10-15T17:00:00.000Z",
@@ -421,6 +428,7 @@ Deno.test("Gmail 429 defers one hour without pausing the schedule", async () => 
       [
         {
           scheduleId: "schedule-1",
+          claimId: "claim-1",
           scheduledFor: "2026-10-14T17:00:00.000Z",
           status: "deferred",
           nextSendAt: "2026-10-14T18:00:01.000Z",
@@ -607,6 +615,7 @@ Deno.test("Gmail 5xx send outcomes are failed and never retried", async () => {
       clientId: "fake",
       clientSecret: "fake",
       appUrl: "https://recurmail.example.test",
+      now: justAfterDue,
       fetcher: fakeFetch,
     });
   } finally {
@@ -617,6 +626,7 @@ Deno.test("Gmail 5xx send outcomes are failed and never retried", async () => {
     [
       {
         scheduleId: "schedule-1",
+        claimId: "claim-1",
         scheduledFor: "2026-10-14T17:00:00.000Z",
         status: "failed",
         nextSendAt: "2026-10-15T17:00:00.000Z",
@@ -654,6 +664,7 @@ Deno.test("Gmail send timeouts are failed and never retried", async () => {
     clientId: "fake",
     clientSecret: "fake",
     appUrl: "https://recurmail.example.test",
+    now: justAfterDue,
     fetcher: timeoutFetch,
   });
   equal(gmailPosts, 1, "one Gmail send request");
@@ -662,6 +673,7 @@ Deno.test("Gmail send timeouts are failed and never retried", async () => {
     [
       {
         scheduleId: "schedule-1",
+        claimId: "claim-1",
         scheduledFor: "2026-10-14T17:00:00.000Z",
         status: "failed",
         nextSendAt: "2026-10-15T17:00:00.000Z",
@@ -695,6 +707,7 @@ Deno.test("stale claims are failed and advanced without another Gmail send", asy
     [
       {
         scheduleId: "schedule-1",
+        claimId: "claim-1",
         scheduledFor: "2026-10-14T17:00:00.000Z",
         status: "failed",
         nextSendAt: "2026-10-15T17:00:00.000Z",
@@ -787,6 +800,7 @@ Deno.test("one completion store failure does not stop later schedules or heartbe
     [
       {
         scheduleId: "schedule-1",
+        claimId: "claim-1",
         scheduledFor: "2026-10-14T17:00:00.000Z",
         errorCode: "post_send_store_failed",
       },
@@ -879,6 +893,7 @@ Deno.test("post-send DB failure is logged and a later run reclaims without resen
     store.failureLogs[0],
     {
       scheduleId: "schedule-1",
+      claimId: "claim-1",
       scheduledFor: "2026-10-14T17:00:00.000Z",
       errorCode: "post_send_store_failed",
     },
@@ -904,6 +919,7 @@ Deno.test("post-send DB failure is logged and a later run reclaims without resen
     store.completed[0],
     {
       scheduleId: "schedule-1",
+      claimId: "claim-1",
       scheduledFor: "2026-10-14T17:00:00.000Z",
       status: "failed",
       nextSendAt: "2026-10-15T17:00:00.000Z",
@@ -943,6 +959,7 @@ Deno.test("a stale claim with an invalid rule is paused after fresh schedules se
     clientId: "fake",
     clientSecret: "fake",
     appUrl: "https://recurmail.example.test",
+    now: justAfterDue,
     send: async (schedule) => {
       calls.push(`send:${(schedule as ClaimedSchedule).schedule_id}`);
       return "fresh-message";
@@ -965,6 +982,7 @@ Deno.test("a stale claim with an invalid rule is paused after fresh schedules se
     [
       {
         scheduleId: "schedule-1",
+        claimId: "claim-1",
         scheduledFor: "2026-10-14T17:00:00.000Z",
         status: "sent",
         nextSendAt: "2026-10-15T17:00:00.000Z",
@@ -972,6 +990,7 @@ Deno.test("a stale claim with an invalid rule is paused after fresh schedules se
       },
       {
         scheduleId: "stale-bad",
+        claimId: "claim-1",
         scheduledFor: "2026-10-14T17:00:00.000Z",
         status: "failed",
         nextSendAt: null,
@@ -979,6 +998,7 @@ Deno.test("a stale claim with an invalid rule is paused after fresh schedules se
       },
       {
         scheduleId: "stale-good",
+        claimId: "claim-1",
         scheduledFor: "2026-10-14T17:00:00.000Z",
         status: "failed",
         nextSendAt: "2026-10-15T17:00:00.000Z",
@@ -1014,6 +1034,7 @@ Deno.test("an invalid rule fails without sending and the rest of the batch sends
       clientId: "fake",
       clientSecret: "fake",
       appUrl: "https://recurmail.example.test",
+      now: justAfterDue,
       send: async (schedule) => {
         const id = (schedule as ClaimedSchedule).schedule_id;
         sentIds.push(id);
@@ -1027,6 +1048,7 @@ Deno.test("an invalid rule fails without sending and the rest of the batch sends
     );
     const sentRows = ["schedule-2", "schedule-3"].map((scheduleId) => ({
       scheduleId,
+      claimId: "claim-1",
       scheduledFor: "2026-10-14T17:00:00.000Z",
       status: "sent",
       nextSendAt: "2026-10-15T17:00:00.000Z",
@@ -1034,6 +1056,7 @@ Deno.test("an invalid rule fails without sending and the rest of the batch sends
     }));
     const pausedRow = {
       scheduleId: "schedule-1",
+      claimId: "claim-1",
       scheduledFor: "2026-10-14T17:00:00.000Z",
       status: "failed",
       nextSendAt: null,
@@ -1050,6 +1073,7 @@ Deno.test("an invalid rule fails without sending and the rest of the batch sends
         ? [
             {
               scheduleId: "schedule-1",
+              claimId: "claim-1",
               scheduledFor: "2026-10-14T17:00:00.000Z",
               errorCode: "invalid_rule_store_failed",
             },
@@ -1296,4 +1320,283 @@ Deno.test("missing Resend key leaves notices queued while schedule sends continu
   equal(state.queue[0].status, "queued", "notice remains queued");
   equal(state.claims, 0, "outbox is not claimed without API key");
   equal(result.notices_sent, 0, "notice count remains zero");
+});
+
+const senderConfig = (key: string) => ({
+  key,
+  clientId: "fake",
+  clientSecret: "fake",
+  appUrl: "https://recurmail.example.test",
+  now: justAfterDue,
+});
+
+type Completion = Parameters<SenderStore["complete"]>[0];
+const outcomes = (store: { completed: unknown[] }) =>
+  (store.completed as Completion[]).map((row) => [
+    row.scheduleId,
+    row.status,
+    row.nextSendAt,
+    row.errorCode ?? null,
+  ]);
+
+// Audit DB-10, owner decision D3.
+Deno.test("dates missed during downtime are skipped, not sent in a burst", async () => {
+  const { envelope, key } = await nodeEncryptedToken();
+  const daily = "FREQ=DAILY;BYHOUR=17;BYMINUTE=0;BYSECOND=0";
+  const rules = {
+    daily,
+    // Counted from DTSTART: October 14 to 23, so dates remain.
+    count: `DTSTART:20261014T170000Z\nRRULE:${daily};COUNT=10`,
+    // The rule ran out during the outage: send once, then pause.
+    countEnded: `DTSTART:20261014T170000Z\nRRULE:${daily};COUNT=3`,
+    untilEnded: `${daily};UNTIL=20261017T170000Z`,
+    // Every fourth day from the 14th, so the 22nd and not the 20th.
+    interval: `DTSTART:20261014T170000Z\nRRULE:${daily};INTERVAL=4`,
+  };
+  const schedules = Object.entries(rules).map(([id, rrule]) => ({
+    ...dueSchedule(envelope),
+    schedule_id: id,
+    rrule,
+  }));
+  const store = recordingStore(schedules);
+  const sends: string[] = [];
+  await runSender(store, {
+    ...senderConfig(key),
+    now: () => new Date("2026-10-19T18:00:00.000Z"),
+    send: async (schedule) => {
+      sends.push((schedule as ClaimedSchedule).schedule_id);
+      return "late-message";
+    },
+  });
+  equal(sends, Object.keys(rules), "each late schedule sends exactly once");
+  equal(
+    outcomes(store),
+    [
+      ["daily", "sent", "2026-10-20T17:00:00.000Z", null],
+      ["count", "sent", "2026-10-20T17:00:00.000Z", null],
+      ["countEnded", "sent", null, null],
+      ["untilEnded", "sent", null, null],
+      ["interval", "sent", "2026-10-22T17:00:00.000Z", null],
+    ],
+    "every next date is in the future, or null once the rule has ended",
+  );
+});
+
+Deno.test("a stale claim found after downtime also moves to a future date", async () => {
+  const { envelope, key } = await nodeEncryptedToken();
+  const store = recordingStore([]);
+  store.reclaimed.push(dueSchedule(envelope));
+  await runSender(store, {
+    ...senderConfig(key),
+    now: () => new Date("2026-10-19T18:00:00.000Z"),
+  });
+  equal(
+    outcomes(store),
+    [["schedule-1", "failed", "2026-10-20T17:00:00.000Z", "claim_expired"]],
+    "recovery skips the missed dates too",
+  );
+});
+
+// Audit DB-05.
+Deno.test("a temporary token failure defers without a Gmail request", async () => {
+  const { envelope, key } = await nodeEncryptedToken();
+  const deferredUntil = "2026-10-14T17:15:01.000Z";
+  const nextDay = "2026-10-15T17:00:00.000Z";
+  const brokenBody = () =>
+    new Response(
+      new ReadableStream({
+        start: (controller) =>
+          controller.error(new DOMException("timed out", "TimeoutError")),
+      }),
+    );
+  const cases: [string, () => Response, unknown[]][] = [
+    [
+      "429",
+      () => Response.json({ error: "rate_limited" }, { status: 429 }),
+      ["deferred", deferredUntil, "oauth_rate_limited"],
+    ],
+    [
+      "503 with an HTML page",
+      () => new Response("<html>unavailable</html>", { status: 503 }),
+      ["deferred", deferredUntil, "oauth_503"],
+    ],
+    [
+      "request timeout",
+      () => {
+        throw new DOMException("timed out", "TimeoutError");
+      },
+      ["deferred", deferredUntil, "oauth_transport_error"],
+    ],
+    [
+      "timeout while reading the answer",
+      brokenBody,
+      ["deferred", deferredUntil, "oauth_transport_error"],
+    ],
+    // Google's answer is final, so waiting does not help.
+    [
+      "401",
+      () => Response.json({ error: "invalid_client" }, { status: 401 }),
+      ["failed", nextDay, "oauth_invalid_client"],
+    ],
+  ];
+  for (const [name, answer, expected] of cases) {
+    const store = recordingStore([dueSchedule(envelope)]);
+    const paths: string[] = [];
+    const result = await runSender(store, {
+      ...senderConfig(key),
+      fetcher: async (input) => {
+        paths.push(new URL(String(input)).pathname);
+        return answer();
+      },
+    });
+    equal(paths, ["/token"], `${name}: no Gmail request`);
+    equal(outcomes(store), [["schedule-1", ...expected]], name);
+    equal(
+      [result.deferred, result.failed],
+      expected[0] === "deferred" ? [1, 0] : [0, 1],
+      `${name}: run totals`,
+    );
+    equal(store.reconnects, [], `${name}: the account stays connected`);
+  }
+});
+
+// Audit DB-11.
+Deno.test("a completion that fails twice is retried without sending again", async () => {
+  const { envelope, key } = await nodeEncryptedToken();
+  const store = recordingStore([dueSchedule(envelope)]);
+  const attempts: unknown[] = [];
+  store.complete = async (value) => {
+    attempts.push(value);
+    if (attempts.length < 3) throw new Error("database connection dropped");
+    store.completed.push(value);
+  };
+  let sends = 0;
+  const result = await runSender(store, {
+    ...senderConfig(key),
+    send: async () => {
+      sends += 1;
+      return "accepted-message";
+    },
+  });
+  equal(sends, 1, "one email");
+  equal(attempts.length, 3, "three attempts");
+  equal(attempts[1], attempts[0], "a retry names the same claim and outcome");
+  equal(attempts[2], attempts[0], "so does the last one");
+  equal([result.sent, result.failed], [1, 0], "the send counts as sent");
+  equal(store.failureLogs, [], "nothing is logged as failed");
+});
+
+Deno.test("a completion is given up after three attempts", async () => {
+  const { envelope, key } = await nodeEncryptedToken();
+  const store = recordingStore([dueSchedule(envelope)]);
+  let attempts = 0;
+  store.complete = async () => {
+    attempts += 1;
+    throw new Error("database is down");
+  };
+  await runSender(store, { ...senderConfig(key), send: async () => "message" });
+  equal(attempts, 3, "three attempts");
+  equal(
+    store.failureLogs,
+    [
+      {
+        scheduleId: "schedule-1",
+        claimId: "claim-1",
+        scheduledFor: "2026-10-14T17:00:00.000Z",
+        errorCode: "post_send_store_failed",
+      },
+    ],
+    "the unknown outcome is logged once, against the claim",
+  );
+});
+
+// Audit DB-06.
+Deno.test("the run deadline releases schedules it did not start", async () => {
+  const { envelope, key } = await nodeEncryptedToken();
+  const start = justAfterDue().getTime();
+  let elapsed = 0;
+  const store = recordingStore(
+    ["one", "two", "three", "four"].map((id) => ({
+      ...dueSchedule(envelope),
+      schedule_id: id,
+    })),
+  );
+  const calls: string[] = [];
+  store.reclaimStaleSending = async () => {
+    calls.push("reclaim");
+    return [];
+  };
+  store.claimReconnectNotices = async () => {
+    calls.push("notices");
+    return [];
+  };
+  const releases: string[] = [];
+  store.complete = async (value) => {
+    if (value.scheduleId === "four") {
+      releases.push(value.scheduleId);
+      throw new Error("database connection dropped");
+    }
+    store.completed.push(value);
+  };
+  const sends: string[] = [];
+  const result = await runSender(store, {
+    ...senderConfig(key),
+    resendApiKey: "resend-test-key",
+    reconnectEmailFrom: "notices@example.test",
+    now: () => new Date(start + elapsed),
+    send: async (schedule) => {
+      sends.push((schedule as ClaimedSchedule).schedule_id);
+      elapsed += 45_000;
+      return "message";
+    },
+  });
+  equal(sends, ["one", "two"], "no send starts after 90 seconds");
+  equal(
+    outcomes(store),
+    [
+      ["one", "sent", "2026-10-15T17:00:00.000Z", null],
+      ["two", "sent", "2026-10-15T17:00:00.000Z", null],
+      ["three", "deferred", "2026-10-14T17:00:00.000Z", "run_deadline"],
+    ],
+    "a schedule that was not started keeps its date and is due at once",
+  );
+  equal(releases, ["four"], "a release is tried once");
+  equal(calls, [], "no notices or recovery start after the deadline");
+  equal(
+    [result.claimed, result.sent, result.deferred, result.failed],
+    [4, 2, 1, 1],
+    "run totals",
+  );
+  equal(store.heartbeats.length, 1, "the run is still recorded");
+});
+
+Deno.test("a hung Resend request times out after 10 seconds and is retried later", async () => {
+  const { store, state } = noticeStore();
+  const realTimeout = AbortSignal.timeout;
+  const timeouts: number[] = [];
+  AbortSignal.timeout = (milliseconds: number) => {
+    timeouts.push(milliseconds);
+    return AbortSignal.abort(new DOMException("timed out", "TimeoutError"));
+  };
+  try {
+    const result = await runSender(store, {
+      ...noticeConfig("https://resend.example.test/emails"),
+      // Like fetch, settles only when the signal aborts.
+      fetcher: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          const signal = init?.signal;
+          if (signal?.aborted) reject(signal.reason);
+        }),
+    });
+    equal(result.notices_failed, 1, "the notice counts as failed");
+  } finally {
+    AbortSignal.timeout = realTimeout;
+  }
+  equal(timeouts, [10_000], "a 10 second limit");
+  equal(
+    state.failures,
+    [{ id: "notice-1", errorCode: "resend_network_error" }],
+    "a code Postgres accepts",
+  );
+  equal(state.queue[0].status, "queued", "the notice stays queued for a retry");
 });

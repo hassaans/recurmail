@@ -79,6 +79,7 @@ export function createStore(
         p_schedule_id: input.scheduleId,
         p_scheduled_for: input.scheduledFor,
         p_error_code: input.errorCode,
+        p_claim_id: input.claimId,
       });
     },
     complete: async (input) => {
@@ -89,6 +90,7 @@ export function createStore(
         p_next_send_at: input.nextSendAt,
         p_message_id: input.messageId ?? null,
         p_error_code: input.errorCode ?? null,
+        p_claim_id: input.claimId,
       });
     },
     reconnect: async (input) => {

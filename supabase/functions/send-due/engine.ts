@@ -2,8 +2,24 @@ import { nextOccurrence } from "@recurmail/core";
 import { decryptRefreshToken } from "./crypto.ts";
 import { GmailError, type GmailSchedule, sendSchedule } from "./gmail.ts";
 
+const RESEND_TIMEOUT_MS = 10_000;
+/**
+ * No new work starts after this. Hosted functions are stopped after 150
+ * seconds on the free plan; the rest is for the send in progress and for
+ * handing back claims that were not reached.
+ */
+const RUN_BUDGET_MS = 90_000;
+const COMPLETE_ATTEMPTS = 3;
+const COMPLETE_BACKOFF_MS = 200;
+const MINUTE_MS = 60_000;
+const QUOTA_RETRY_MS = 60 * MINUTE_MS;
+/** Google's token endpoint was unavailable, so no email was attempted. */
+const TOKEN_RETRY_MS = 15 * MINUTE_MS;
+
 export type ClaimedSchedule = GmailSchedule & {
   schedule_id: string;
+  /** Names this claim, so a later claim or edit is not overwritten. */
+  claim_id: string;
   user_id: string;
   /** The Gmail account this schedule sends from. */
   gmail_connection_id: string;
@@ -28,11 +44,13 @@ export type SenderStore = {
   reclaimStaleSending(olderThan: string): Promise<ClaimedSchedule[]>;
   recordFailure(input: {
     scheduleId: string;
+    claimId: string;
     scheduledFor: string;
     errorCode: string;
   }): Promise<void>;
   complete(input: {
     scheduleId: string;
+    claimId: string;
     scheduledFor: string;
     status: "sent" | "failed" | "deferred";
     nextSendAt: string | null;
@@ -117,6 +135,7 @@ export async function runSender(
     try {
       await store.recordFailure({
         scheduleId: schedule.schedule_id,
+        claimId: schedule.claim_id,
         scheduledFor: schedule.scheduled_for,
         errorCode,
       });
@@ -128,12 +147,84 @@ export async function runSender(
     }
   };
 
-  const nextSendAtFor = (schedule: ClaimedSchedule): string | null =>
-    nextOccurrence(
-      schedule.rrule,
-      schedule.timezone,
+  const outOfTime = (): boolean =>
+    now().getTime() - startedAt.getTime() >= RUN_BUDGET_MS;
+
+  // Dates missed while the sender was down are skipped, not sent in a burst:
+  // a late schedule sends once and moves to its next future date. Counting
+  // from the claimed date first keeps the spacing of an INTERVAL rule that has
+  // no DTSTART.
+  const nextSendAtFor = (schedule: ClaimedSchedule): string | null => {
+    const { rrule, timezone } = schedule;
+    const at = now();
+    const following = nextOccurrence(
+      rrule,
+      timezone,
       new Date(schedule.scheduled_for),
-    )?.toISOString() ?? null;
+    );
+    const next =
+      following && following <= at
+        ? nextOccurrence(rrule, timezone, at)
+        : following;
+    return next?.toISOString() ?? null;
+  };
+
+  // Repeating a completion is safe: the database keeps one row per claim.
+  const complete = async (
+    schedule: ClaimedSchedule,
+    outcome: Omit<
+      Parameters<SenderStore["complete"]>[0],
+      "scheduleId" | "claimId" | "scheduledFor"
+    >,
+    attempts = COMPLETE_ATTEMPTS,
+  ): Promise<void> => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await store.complete({
+          scheduleId: schedule.schedule_id,
+          claimId: schedule.claim_id,
+          scheduledFor: schedule.scheduled_for,
+          ...outcome,
+        });
+      } catch (error) {
+        if (attempt >= attempts) throw error;
+        await new Promise((resolve) =>
+          setTimeout(resolve, COMPLETE_BACKOFF_MS * attempt),
+        );
+      }
+    }
+  };
+
+  // Schedules this run claimed but never started are due again at once. Left
+  // in `sending`, recovery would write them off as expired.
+  const release = async (unstarted: ClaimedSchedule[]): Promise<void> => {
+    console.warn("sender run deadline reached", {
+      errorCode: "run_deadline",
+      released: unstarted.length,
+    });
+    await Promise.all(
+      unstarted.map(async (schedule) => {
+        try {
+          await complete(
+            schedule,
+            {
+              status: "deferred",
+              nextSendAt: schedule.scheduled_for,
+              errorCode: "run_deadline",
+            },
+            1,
+          );
+          deferred += 1;
+        } catch {
+          failed += 1;
+          console.error("sender claim could not be released", {
+            scheduleId: schedule.schedule_id,
+            errorCode: "release_store_failed",
+          });
+        }
+      }),
+    );
+  };
   // A null nextSendAt pauses the schedule, so a rule that cannot be evaluated
   // leaves `sending` instead of being reclaimed on every run.
   const pauseInvalidRule = async (schedule: ClaimedSchedule): Promise<void> => {
@@ -143,9 +234,7 @@ export async function runSender(
       errorCode: "invalid_rule",
     });
     try {
-      await store.complete({
-        scheduleId: schedule.schedule_id,
-        scheduledFor: schedule.scheduled_for,
+      await complete(schedule, {
         status: "failed",
         nextSendAt: null,
         errorCode: "invalid_rule",
@@ -157,7 +246,11 @@ export async function runSender(
 
   try {
     schedules = await store.claim(50);
-    for (const schedule of schedules) {
+    for (const [index, schedule] of schedules.entries()) {
+      if (outOfTime()) {
+        await release(schedules.slice(index));
+        break;
+      }
       if (reconnectConnections.has(schedule.gmail_connection_id)) {
         try {
           await store.reconnect({
@@ -197,9 +290,7 @@ export async function runSender(
           ...(config.fetcher ? { fetcher: config.fetcher } : {}),
         });
         try {
-          await store.complete({
-            scheduleId: schedule.schedule_id,
-            scheduledFor: schedule.scheduled_for,
+          await complete(schedule, {
             status: "sent",
             nextSendAt,
             messageId,
@@ -230,12 +321,13 @@ export async function runSender(
 
         if (error instanceof GmailError && error.outcome === "defer") {
           try {
-            await store.complete({
-              scheduleId: schedule.schedule_id,
-              scheduledFor: schedule.scheduled_for,
+            await complete(schedule, {
               status: "deferred",
               nextSendAt: new Date(
-                now().getTime() + 60 * 60 * 1000,
+                now().getTime() +
+                  (error.code === "gmail_quota_deferred"
+                    ? QUOTA_RETRY_MS
+                    : TOKEN_RETRY_MS),
               ).toISOString(),
               errorCode: error.code,
             });
@@ -249,9 +341,7 @@ export async function runSender(
 
         const code = errorCodeFor(error);
         try {
-          await store.complete({
-            scheduleId: schedule.schedule_id,
-            scheduledFor: schedule.scheduled_for,
+          await complete(schedule, {
             status: "failed",
             nextSendAt,
             errorCode: code,
@@ -264,7 +354,9 @@ export async function runSender(
     }
     const apiKey = config.resendApiKey?.trim() || "";
     const from = config.reconnectEmailFrom?.trim() || "";
-    if (!apiKey) {
+    if (outOfTime()) {
+      // The notices stay queued for the next run.
+    } else if (!apiKey) {
       console.error("reconnect notice dispatch skipped", {
         errorCode: "resend_api_key_missing",
       });
@@ -283,6 +375,8 @@ export async function runSender(
         noticesFailed += 1;
       }
       for (const notice of notices) {
+        // A claimed notice returns to the queue after 10 minutes.
+        if (outOfTime()) break;
         let errorCode: string | undefined;
         try {
           const link = notice.reconnect_url;
@@ -302,6 +396,7 @@ export async function runSender(
                 text: `Your schedules are paused because Google access stopped working. Reconnect Gmail here: ${link}`,
                 html: `<p>Your schedules are paused because Google access stopped working.</p><p><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></p>`,
               }),
+              signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
             },
           );
           if (!response.ok) errorCode = `resend_http_${response.status}`;
@@ -339,13 +434,16 @@ export async function runSender(
     // worker's CPU limit, which no try/catch can contain, so new sends and
     // reconnect notices must already be done.
     try {
-      recovered = await store.reclaimStaleSending("10 minutes");
+      if (!outOfTime())
+        recovered = await store.reclaimStaleSending("10 minutes");
     } catch {
       console.error("sender stale-claim recovery failed", {
         errorCode: "stale_recovery_store_failed",
       });
     }
     for (const schedule of recovered) {
+      // Recovery can take these again in 10 minutes.
+      if (outOfTime()) break;
       let nextSendAt: string | null;
       try {
         nextSendAt = nextSendAtFor(schedule);
@@ -355,9 +453,7 @@ export async function runSender(
       }
       failed += 1;
       try {
-        await store.complete({
-          scheduleId: schedule.schedule_id,
-          scheduledFor: schedule.scheduled_for,
+        await complete(schedule, {
           status: "failed",
           nextSendAt,
           errorCode: "claim_expired",

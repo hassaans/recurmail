@@ -187,7 +187,8 @@ export function createScheduleStore(config: {
         "schedules",
         {
           user_id: `eq.${userId}`,
-          status: "eq.active",
+          // A schedule being sent right now would otherwise return to active.
+          status: "in.(active,sending)",
           select: "id",
         },
         "PATCH",
