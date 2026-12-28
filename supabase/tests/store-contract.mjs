@@ -458,11 +458,12 @@ describe("connections store", () => {
       method: "DELETE",
       headers: { ...as(bob), prefer: "return=representation" },
     });
-    assert.deepEqual(removed, { status: 200, body: [] });
-    assert.deepEqual(await api(path, { headers: as(null) }), {
-      status: 200,
-      body: [],
-    });
+    // Migration 0015 leaves deleting to the service role.
+    assert.equal(removed.status, 403);
+    assert.equal(removed.body.code, "42501");
+    const signedOut = await api(path, { headers: as(null) });
+    assert.equal(signedOut.status, 401);
+    assert.equal(signedOut.body.code, "42501");
     assert.ok(await connections.readCredential(alice.id, own.id));
   });
 
@@ -525,11 +526,7 @@ describe("the ten-account cap", () => {
     );
   });
 
-  // Audit F12: the store recovers only from 409, so this 400 becomes a generic
-  // failure and the user is not told about the limit.
-  test("the race loser is told about the limit", {
-    todo: "Wave 3: connections.ts must map 23514 (400) to ConnectionLimitError",
-  }, () => {
+  test("the race loser is told about the limit", () => {
     assert.ok(
       raceError instanceof ConnectionLimitError,
       `expected ConnectionLimitError, got: ${raceError?.message}`,
@@ -861,11 +858,9 @@ describe("analytics store", () => {
     }
   });
 
-  // Audit F20: twelve 200-character values pass cleanProperties, the database
-  // refuses them, and /api/events answers 204 for an event it lost.
-  test("properties the web app accepts can be stored", {
-    todo: "Wave 3: analytics-events.ts must enforce the 2,048-byte limit",
-  }, async () => {
+  // Audit F20: whatever cleanProperties lets through must fit the database's
+  // limit, or /api/events answers 204 for an event it lost.
+  test("properties the web app accepts can be stored", async () => {
     const properties = cleanProperties(twelve(200));
     if (properties === null) return;
     assert.equal(

@@ -1,7 +1,7 @@
 import "server-only";
 import type { ServerAnalytics } from "./analytics-server";
 import { SESSION_COOKIE } from "./auth-flow";
-import type { ConnectionStore } from "./connections";
+import { type ConnectionStore, mayRevokeGrant } from "./connections";
 import { decryptRefreshToken } from "./crypto";
 import type { Authenticate } from "./gmail-flow";
 import type { GoogleProvider } from "./google";
@@ -22,6 +22,10 @@ export function createAccountHandler(config: {
       status: 403,
       headers: { "Cache-Control": "no-store" },
     });
+  const failed = (event: string) => {
+    console.error(`[ERROR] ${event}`);
+    return redirectResponse(config.origin, "/settings?delete=failed");
+  };
   return async function deleteAccount(request: Request): Promise<Response> {
     if (request.method !== "POST")
       return new Response("Method not allowed", {
@@ -33,7 +37,10 @@ export function createAccountHandler(config: {
     try {
       confirmation = await request.formData();
     } catch {
-      return new Response("Confirmation is required", { status: 400 });
+      return new Response("Confirmation is required", {
+        status: 400,
+        headers: { "Cache-Control": "no-store" },
+      });
     }
     if (confirmation.get("confirmation") !== "delete")
       return new Response("Type delete to confirm account deletion", {
@@ -45,31 +52,62 @@ export function createAccountHandler(config: {
       const identity = await config.authenticate(request);
       if (!identity)
         return redirectResponse(config.origin, "/dashboard?auth=required");
-      // Every connected account gets its token revoked. One failure does not
-      // stop the others, and none of them keeps the account alive: the user
-      // asked for deletion, so a revocation outage must not preserve their data.
-      let encrypted: string[] = [];
+      const userId = identity.user.id;
+      // Without this list no token is revoked, so deletion can go on: if it
+      // then fails, the account still works.
+      let accounts: Awaited<ReturnType<ConnectionStore["readGoogleAccounts"]>> =
+        [];
       try {
-        encrypted = await config.store.readEncryptedTokens(identity.user.id);
+        accounts = await config.store.readGoogleAccounts(userId);
       } catch {
-        console.error("[ERROR] account_google_revocation_failed");
+        console.error("[ERROR] account_connections_read_failed");
       }
-      for (const token of encrypted) {
+      // Pause first, as disconnect does. If the deletion below fails, the
+      // account survives with revoked tokens and must not keep sending.
+      try {
+        for (const account of accounts)
+          await config.store.pauseSchedules(userId, account.id);
+      } catch {
+        return failed("account_schedule_pause_failed");
+      }
+      // Every connected account gets its token revoked, unless another user
+      // connected the same Google account and still depends on the grant. One
+      // failure does not stop the others, and none of them keeps the account
+      // alive: the user asked for deletion, so a revocation outage must not
+      // preserve their data.
+      for (const account of accounts) {
+        const unshared = await mayRevokeGrant(() =>
+          config.store.isGoogleAccountStored(account, userId),
+        );
+        if (!unshared) continue;
         try {
-          await config.google.revoke(
-            decryptRefreshToken(token, config.key, identity.user.id),
+          const credential = await config.store.readCredential(
+            userId,
+            account.id,
           );
+          if (credential)
+            await config.google.revoke(
+              decryptRefreshToken(
+                credential.encrypted_refresh_token,
+                config.key,
+                userId,
+              ),
+            );
         } catch {
           console.error("[ERROR] account_google_revocation_failed");
         }
       }
-      await config.admin.deleteUser(identity.user.id);
+      try {
+        await config.admin.deleteUser(userId);
+      } catch {
+        return failed("account_user_delete_failed");
+      }
       // Deleting the user does not delete their analytics events: the foreign
       // key is `on delete set null` (0012_analytics.sql), so past events lose
       // the user id but keep the email snapshot. This event is recorded after
       // the user is gone, so it carries neither.
       await config.analytics?.track(request, "account_deleted", {
-        properties: { account_count: encrypted.length },
+        properties: { account_count: accounts.length },
       });
       const response = redirectResponse(config.origin, "/?account=deleted");
       response.headers.append(
@@ -78,8 +116,7 @@ export function createAccountHandler(config: {
       );
       return response;
     } catch {
-      console.error("[ERROR] account_delete_failed");
-      return redirectResponse(config.origin, "/settings?delete=failed");
+      return failed("account_delete_failed");
     }
   };
 }

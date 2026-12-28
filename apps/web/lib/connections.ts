@@ -25,6 +25,11 @@ export interface ConnectionCredential {
   google_email: string;
   encrypted_refresh_token: string;
 }
+/** The Google account a row holds. The id is null on a row written before ids were stored. */
+export interface GoogleAccount {
+  google_sub: string | null;
+  google_email: string;
+}
 export interface ConnectionStore {
   /** Every account the signed-in user has connected, oldest first, read with the user's own session. */
   list(userId: string, accessToken: string): Promise<PublicConnection[]>;
@@ -33,8 +38,21 @@ export interface ConnectionStore {
     userId: string,
     connectionId: string,
   ): Promise<ConnectionCredential | null>;
-  /** Every encrypted token the user holds, for account deletion. */
+  /** Every encrypted token the user holds, read server-side. */
   readEncryptedTokens(userId: string): Promise<string[]>;
+  /** The Google account behind each of the user's connections, read server-side. */
+  readGoogleAccounts(
+    userId: string,
+  ): Promise<(GoogleAccount & { id: string })[]>;
+  /**
+   * Whether any user's connection holds this Google account, read
+   * server-side. Name a user to leave their rows out: a user has at most one
+   * row per Google account, so that asks whether someone else holds it.
+   */
+  isGoogleAccountStored(
+    account: GoogleAccount,
+    exceptUserId?: string,
+  ): Promise<boolean>;
   /**
    * Inserts the account, or updates the row that already holds it. A row is
    * the same account when it has the same Google account id, or when it has
@@ -67,14 +85,59 @@ export class ConnectionAddressConflictError extends Error {
   }
 }
 
-/** A PostgREST response that was not ok, keeping the status for callers that can recover from one. */
+/**
+ * A PostgREST response that was not ok, keeping the status and the Postgres
+ * error code for callers that can recover from one. The message and details
+ * are dropped: they can quote the row.
+ */
 class ConnectionStorageError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  readonly code: string | null;
+  constructor(status: number, code: string | null) {
     super("Connection storage failed");
     this.status = status;
+    this.code = code;
   }
 }
+
+async function storageError(response: Response) {
+  // A gateway can answer with something other than PostgREST's JSON.
+  const body: unknown = await response.json().catch(() => null);
+  const code =
+    body && typeof body === "object" && "code" in body ? body.code : null;
+  return new ConnectionStorageError(
+    response.status,
+    typeof code === "string" ? code : null,
+  );
+}
+
+/**
+ * The cap trigger (0007) raises check_violation, which PostgREST sends as a
+ * 400. The table's own checks share the code, but every value they cover is
+ * validated or fixed before an insert.
+ */
+const isCapRefusal = (error: ConnectionStorageError) =>
+  error.status === 400 && error.code === "23514";
+
+/**
+ * Whether a token may be revoked at Google. Revoking one token ends every
+ * token that Google account has granted RecurMail, including one stored on
+ * another connection, so the caller looks for such a row first. If that lookup
+ * fails the token is kept: an unused grant is better than a broken connection.
+ */
+export async function mayRevokeGrant(
+  isStoredElsewhere: () => Promise<boolean>,
+): Promise<boolean> {
+  try {
+    return !(await isStoredElsewhere());
+  } catch {
+    console.error("[ERROR] google_shared_account_lookup_failed");
+    return false;
+  }
+}
+
+/** A value inside a PostgREST `or` filter, where commas, dots and brackets are syntax. */
+const quoted = (value: string) => `"${value.replace(/["\\]/g, "\\$&")}"`;
 
 export const isConnectionId = (id: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
@@ -119,7 +182,7 @@ export function createConnectionStore(config: {
       ...(body ? { body: JSON.stringify(body) } : {}),
       cache: "no-store",
     });
-    if (!response.ok) throw new ConnectionStorageError(response.status);
+    if (!response.ok) throw await storageError(response);
     return response;
   }
   async function rows(
@@ -137,6 +200,13 @@ export function createConnectionStore(config: {
       throw new Error("Connection storage failed");
     return body;
   }
+  const accountRows = (userId: string) =>
+    rows(
+      "gmail_connections",
+      { user_id: `eq.${userId}`, select: "id,google_email,google_sub" },
+      undefined,
+      true,
+    );
   return {
     async list(userId, accessToken) {
       const result = await rows(
@@ -187,18 +257,37 @@ export function createConnectionStore(config: {
         .map((row) => row.encrypted_refresh_token)
         .filter((token): token is string => typeof token === "string");
     },
+    async readGoogleAccounts(userId) {
+      return (await accountRows(userId)).map((row) => ({
+        id: String(row.id),
+        google_email: String(row.google_email),
+        google_sub: typeof row.google_sub === "string" ? row.google_sub : null,
+      }));
+    },
+    async isGoogleAccountStored(account, exceptUserId) {
+      // A row without an id can only be told by its address, on either side
+      // of the comparison. `_` in an address is a wildcard to ilike; matching
+      // too much only leaves a grant unrevoked.
+      const address = `google_email.ilike.${quoted(account.google_email)}`;
+      const found = await rows(
+        "gmail_connections",
+        {
+          select: "id",
+          or:
+            account.google_sub === null
+              ? `(${address})`
+              : `(google_sub.eq.${quoted(account.google_sub)},and(google_sub.is.null,${address}))`,
+          ...(exceptUserId ? { user_id: `neq.${exceptUserId}` } : {}),
+          limit: "1",
+        },
+        undefined,
+        true,
+      );
+      return found.length > 0;
+    },
     async save(connection) {
       const wanted = connection.google_email.toLowerCase();
-      const ownRows = () =>
-        rows(
-          "gmail_connections",
-          {
-            user_id: `eq.${connection.user_id}`,
-            select: "id,google_email,google_sub",
-          },
-          undefined,
-          true,
-        );
+      const ownRows = () => accountRows(connection.user_id);
       // The Google account id is the key. A row without one was written
       // before ids were stored, so the same address claims it and the update
       // fills the id in. An address held by a row with a different id is
@@ -265,11 +354,15 @@ export function createConnectionStore(config: {
         // Two consents for the same new account can both miss the lookup
         // above. The unique index lets one insert through and answers the
         // other with a conflict. The account is present either way, so give
-        // the row that won this token, under the same matching rules.
-        if (!(error instanceof ConnectionStorageError) || error.status !== 409)
-          throw error;
+        // the row that won this token, under the same matching rules. The cap
+        // trigger runs before the index, so when the winner took the last
+        // slot the loser is refused by the cap instead. If no row explains
+        // that refusal, a different account took the slot.
+        if (!(error instanceof ConnectionStorageError)) throw error;
+        const full = isCapRefusal(error);
+        if (!full && error.status !== 409) throw error;
         const winner = sameAccount(await ownRows());
-        if (!winner) throw error;
+        if (!winner) throw full ? new ConnectionLimitError() : error;
         await update(winner.id);
       }
     },
