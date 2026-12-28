@@ -11,26 +11,27 @@ import {
   defaultCustomRule,
   describeRuleText,
   describeSchedule,
-  INTERVAL_UNITS,
-  type IntervalUnit,
   isClockTime,
   isKnownTimeZone,
   type LoadedRule,
   limitWarningQuery,
   loadSavedRule,
-  MONTH_NAMES,
-  normalizeLink,
-  ORDINAL_POSITIONS,
-  ordinal,
   type Repeat,
   scheduleDefaults,
-  sendTimeParts,
-  sortWeekdays,
   timeZoneRegionName,
-  WEEKDAYS,
 } from "../lib/schedule-editor";
 import type { SenderAccount } from "../lib/schedule-summary";
-import { TEST_SEND_LIMIT } from "../lib/test-send-limit";
+import Callout from "./editor/Callout";
+import CustomRepeatBuilder from "./editor/CustomRepeatBuilder";
+import type { FieldErrors } from "./editor/fieldErrors";
+import LockedRuleNotice from "./editor/LockedRuleNotice";
+import MessageField from "./editor/MessageField";
+import NextSendsPreview from "./editor/NextSendsPreview";
+import RepeatPicker from "./editor/RepeatPicker";
+import SenderField from "./editor/SenderField";
+import TestSendPanel from "./editor/TestSendPanel";
+import { useMessageFormatting } from "./editor/useMessageFormatting";
+import { useUnsavedChangesGuard } from "./editor/useUnsavedChangesGuard";
 import RecipientField, {
   emptyRecipients,
   invalidRecipientCount,
@@ -53,206 +54,6 @@ interface ExistingSchedule {
   timezone: string;
 }
 
-interface FieldErrors {
-  sender?: string;
-  to?: string;
-  cc?: string;
-  bcc?: string;
-  subject?: string;
-  message?: string;
-  days?: string;
-  custom?: string;
-  time?: string;
-  timezone?: string;
-}
-
-type FormatCommand =
-  | "bold"
-  | "italic"
-  | "insertUnorderedList"
-  | "insertOrderedList"
-  | "createLink";
-
-const REPEAT_OPTIONS: { value: Repeat; label: string }[] = [
-  { value: "daily", label: "Daily" },
-  { value: "weekly", label: "Weekly" },
-  { value: "monthly", label: "Monthly" },
-  { value: "custom", label: "Custom" },
-];
-
-const WEEKDAY_KEYS: Weekday[] = ["MO", "TU", "WE", "TH", "FR"];
-const ALL_DAYS: Weekday[] = WEEKDAYS.map((day) => day.key);
-const MONTH_DAYS = Array.from({ length: 31 }, (_, index) => index + 1);
-const LEAVE_MESSAGE =
-  "Leave without saving? The changes to this schedule will be lost.";
-
-const TOOLBAR: {
-  command: FormatCommand;
-  label: string;
-  shortcut?: string;
-  icon: React.ReactNode;
-}[] = [
-  {
-    command: "bold",
-    label: "Bold",
-    shortcut: "Ctrl+B",
-    icon: (
-      <path d="M7 5h5.5a3.5 3.5 0 0 1 0 7H7zM7 12h6.5a3.5 3.5 0 0 1 0 7H7z" />
-    ),
-  },
-  {
-    command: "italic",
-    label: "Italic",
-    shortcut: "Ctrl+I",
-    icon: <path d="M14 5h5M5 19h5M14 5l-4 14" />,
-  },
-  {
-    command: "insertUnorderedList",
-    label: "Bulleted list",
-    icon: (
-      <>
-        <path d="M9 6h11M9 12h11M9 18h11" />
-        <circle cx="4.5" cy="6" r="1.4" fill="currentColor" stroke="none" />
-        <circle cx="4.5" cy="12" r="1.4" fill="currentColor" stroke="none" />
-        <circle cx="4.5" cy="18" r="1.4" fill="currentColor" stroke="none" />
-      </>
-    ),
-  },
-  {
-    command: "insertOrderedList",
-    label: "Numbered list",
-    icon: (
-      <>
-        <path d="M10 6h10M10 12h10M10 18h10" />
-        <path d="M4 4.5h1.3V8M3.4 10.6h2.3l-2.3 2.8h2.3M3.4 15.8h2a1.1 1.1 0 0 1 0 2.2h-.6a1.1 1.1 0 0 1 0 2.2h-2" />
-      </>
-    ),
-  },
-  {
-    command: "createLink",
-    label: "Insert link",
-    shortcut: "Ctrl+K",
-    icon: (
-      <>
-        <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.5 1.5" />
-        <path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5" />
-      </>
-    ),
-  },
-];
-
-function RepeatIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <g
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M17 2l4 4-4 4" />
-        <path d="M3 11V9a3 3 0 0 1 3-3h15" />
-        <path d="M7 22l-4-4 4-4" />
-        <path d="M21 13v2a3 3 0 0 1-3 3H3" />
-      </g>
-    </svg>
-  );
-}
-
-function Callout({
-  tone,
-  role,
-  children,
-  calloutRef,
-}: {
-  tone: "danger" | "warn";
-  role: "alert" | "status";
-  children: React.ReactNode;
-  calloutRef?: React.Ref<HTMLDivElement>;
-}) {
-  return (
-    <div
-      ref={calloutRef}
-      className={`${styles.callout} ${tone === "danger" ? styles.calloutDanger : styles.calloutWarn}`}
-      role={role}
-      tabIndex={-1}
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path
-          d="M12 3l9.5 16.5h-19z"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M12 10v4.5M12 17.2v.3"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-        />
-      </svg>
-      <p>{children}</p>
-    </div>
-  );
-}
-
-function DayChips({
-  value,
-  onChange,
-  invalid,
-}: {
-  value: Weekday[];
-  onChange: (days: Weekday[]) => void;
-  invalid: boolean;
-}) {
-  return (
-    <div className={`${styles.days} ${invalid ? styles.daysInvalid : ""}`}>
-      {WEEKDAYS.map((day) => (
-        <label
-          key={day.key}
-          className={styles.day}
-          data-testid={`day-chip-${day.key}`}
-        >
-          <input
-            id={`day-${day.key}`}
-            type="checkbox"
-            aria-label={day.name}
-            checked={value.includes(day.key)}
-            onChange={(event) =>
-              onChange(
-                sortWeekdays(
-                  event.target.checked
-                    ? [...value, day.key]
-                    : value.filter((item) => item !== day.key),
-                ),
-              )
-            }
-          />
-          <span aria-hidden="true">{day.letter}</span>
-        </label>
-      ))}
-    </div>
-  );
-}
-
-/**
- * The rate-limit message with the retry time in the reader's own time zone.
- * The server's message only says how long to wait; a time of day is only
- * meaningful once the browser knows where the reader is.
- */
-function rateLimitMessage(fallback: string, retryAt: unknown): string {
-  const at = typeof retryAt === "string" ? new Date(retryAt) : null;
-  if (!at || Number.isNaN(at.getTime())) return fallback;
-  const time = at.toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  return `You've sent ${TEST_SEND_LIMIT} test emails in the last hour. Try again at ${time}.`;
-}
-
 export default function ScheduleEditor({
   scheduleId,
   userEmail,
@@ -267,7 +68,6 @@ export default function ScheduleEditor({
   const router = useRouter();
   const bodyRef = useRef<HTMLDivElement>(null);
   const errorRef = useRef<HTMLDivElement>(null);
-  const toolbarRef = useRef<HTMLDivElement>(null);
   // The account this schedule sends from. A new schedule starts on the first
   // account that can send; an existing one keeps what was saved, which is
   // empty once that account has been disconnected.
@@ -306,25 +106,12 @@ export default function ScheduleEditor({
   const [warning, setWarning] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [messageEmpty, setMessageEmpty] = useState(true);
-  const [testing, setTesting] = useState(false);
-  const [testError, setTestError] = useState<{
-    text: string;
-    reconnect: boolean;
-  } | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const dismissToast = useCallback(() => setToast(null), []);
-  const [activeFormats, setActiveFormats] = useState<
-    Partial<Record<FormatCommand, boolean>>
-  >({});
   const [bodyContent, setBodyContent] = useState<{
     html: string | null;
     text: string;
   } | null>(null);
-  // Unsaved-changes guard: a fingerprint of the form taken once it is ready,
-  // plus a flag for message edits (the editor body lives outside React state).
-  const baselineRef = useRef<string | null>(null);
-  const bodyEditedRef = useRef(false);
-  const leavingRef = useRef(false);
   const openedRef = useRef(false);
 
   useEffect(() => {
@@ -411,27 +198,7 @@ export default function ScheduleEditor({
     };
   }, [scheduleId, loadAttempt]);
 
-  // Keep toolbar pressed states in sync with the caret position.
-  useEffect(() => {
-    function update() {
-      const body = bodyRef.current;
-      const selection = document.getSelection();
-      if (
-        !body ||
-        !selection?.anchorNode ||
-        !body.contains(selection.anchorNode)
-      )
-        return;
-      setActiveFormats({
-        bold: document.queryCommandState("bold"),
-        italic: document.queryCommandState("italic"),
-        insertUnorderedList: document.queryCommandState("insertUnorderedList"),
-        insertOrderedList: document.queryCommandState("insertOrderedList"),
-      });
-    }
-    document.addEventListener("selectionchange", update);
-    return () => document.removeEventListener("selectionchange", update);
-  }, []);
+  const { activeFormats, format } = useMessageFormatting(bodyRef);
 
   const rrule = useMemo(() => {
     if (lockedRule) return lockedRule;
@@ -483,54 +250,10 @@ export default function ScheduleEditor({
     custom,
     lockedRule,
   });
-  const dirtyRef = useRef(false);
-  useEffect(() => {
-    if (!ready) return;
-    if (baselineRef.current === null) baselineRef.current = fingerprint;
-    dirtyRef.current =
-      fingerprint !== baselineRef.current || bodyEditedRef.current;
-  }, [ready, fingerprint]);
-
-  // Leaving with unsaved edits asks first: browser close, reload and back go
-  // through beforeunload; same-tab link clicks (Cancel, the shell navigation, logo) get a
-  // confirm dialog. Saving clears the guard before it navigates.
-  useEffect(() => {
-    function handleBeforeUnload(event: BeforeUnloadEvent) {
-      if (!dirtyRef.current || leavingRef.current) return;
-      event.preventDefault();
-      event.returnValue = "";
-    }
-    function handleLinkClick(event: MouseEvent) {
-      if (!dirtyRef.current || leavingRef.current) return;
-      if (
-        event.defaultPrevented ||
-        event.button !== 0 ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.altKey
-      )
-        return;
-      const target = event.target as Element | null;
-      const anchor = target?.closest?.("a[href]");
-      if (!anchor || anchor.closest("[contenteditable]")) return;
-      const href = anchor.getAttribute("href") ?? "";
-      if (href.startsWith("#") || anchor.getAttribute("target") === "_blank")
-        return;
-      if (window.confirm(LEAVE_MESSAGE)) {
-        leavingRef.current = true;
-        return;
-      }
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    document.addEventListener("click", handleLinkClick, true);
-    return () => {
-      window.removeEventListener("beforeunload", handleBeforeUnload);
-      document.removeEventListener("click", handleLinkClick, true);
-    };
-  }, []);
+  const { bodyEditedRef, dirtyRef, leavingRef } = useUnsavedChangesGuard(
+    ready,
+    fingerprint,
+  );
 
   const replaceLockedRule = useCallback(() => {
     const defaults = scheduleDefaults(new Date(), timezone);
@@ -622,47 +345,6 @@ export default function ScheduleEditor({
     }
   }
 
-  function format(command: FormatCommand) {
-    if (command === "createLink") {
-      const url = normalizeLink(
-        window.prompt("Link URL (http, https or mailto)") ?? "",
-      );
-      if (!url) return;
-      document.execCommand(command, false, url);
-    } else {
-      document.execCommand(command);
-    }
-    bodyRef.current?.focus();
-    setActiveFormats({
-      bold: document.queryCommandState("bold"),
-      italic: document.queryCommandState("italic"),
-      insertUnorderedList: document.queryCommandState("insertUnorderedList"),
-      insertOrderedList: document.queryCommandState("insertOrderedList"),
-    });
-  }
-
-  function handleToolbarKeys(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-    const buttons = Array.from(
-      toolbarRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? [],
-    );
-    const current = buttons.indexOf(
-      document.activeElement as HTMLButtonElement,
-    );
-    if (current < 0) return;
-    event.preventDefault();
-    const step = event.key === "ArrowRight" ? 1 : -1;
-    const next = (current + step + buttons.length) % buttons.length;
-    buttons[next]?.focus();
-  }
-
-  function handleEditorKeys(event: React.KeyboardEvent<HTMLDivElement>) {
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-      event.preventDefault();
-      format("createLink");
-    }
-  }
-
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
@@ -726,78 +408,7 @@ export default function ScheduleEditor({
     }
   }
 
-  // A test email goes to the signed-in user only, never to the recipients
-  // above, and it goes out from the account chosen in the From field.
   const selectedAccount = accounts.find((account) => account.id === sender);
-  const testSender =
-    selectedAccount?.status === "connected" ? selectedAccount : null;
-  const testHint = !accounts.some((account) => account.status === "connected")
-    ? "Connect Gmail to send yourself a test."
-    : !selectedAccount
-      ? "Choose a Gmail account to send from first."
-      : !testSender
-        ? `Reconnect ${selectedAccount.email} from your dashboard to send a test from it.`
-        : !subject.trim() || messageEmpty
-          ? "Add a subject and a message first."
-          : null;
-  const canSendTest = testHint === null && !testing;
-
-  async function sendTest() {
-    if (!canSendTest) return;
-    setTestError(null);
-    setToast(null);
-    setTesting(true);
-    // Exactly what save would send: the current draft, unsaved edits
-    // included, from the account in the From field.
-    const payload = {
-      gmail_connection_id: sender,
-      subject,
-      body_text: bodyRef.current?.innerText ?? "",
-      body_html: bodyRef.current?.innerHTML ?? "",
-    };
-    try {
-      const response = await fetch("/api/schedules/test", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const result = await response.json();
-      if (!response.ok) {
-        const code: unknown = result?.error?.code;
-        const message =
-          typeof result?.error?.message === "string"
-            ? result.error.message
-            : "Could not send the test email";
-        if (
-          code === "gmail_reconnect_required" ||
-          code === "gmail_not_connected"
-        )
-          setTestError({ text: message, reconnect: true });
-        else if (code === "rate_limited")
-          setTestError({
-            text: rateLimitMessage(message, result?.error?.retry_at),
-            reconnect: false,
-          });
-        else setToast({ tone: "error", text: message });
-        return;
-      }
-      setToast({
-        tone: "success",
-        text: `Test sent to ${result.sent_to}. Check your inbox.`,
-      });
-    } catch {
-      console.error("[ERROR] test_send_request_failed");
-      setToast({
-        tone: "error",
-        text: "Could not send the test email. Check your connection and try again.",
-      });
-    } finally {
-      setTesting(false);
-    }
-  }
-
-  const firstSend = nextSends[0] ? sendTimeParts(nextSends[0], timezone) : null;
 
   return (
     <div className={styles.main}>
@@ -839,45 +450,13 @@ export default function ScheduleEditor({
               <h2 id="message-title">Email</h2>
               <p>Who sends it, who gets it and what it says.</p>
             </div>
-            <div className={styles.field}>
-              <label htmlFor="sender">From</label>
-              <div className={styles.selectWrap}>
-                <select
-                  id="sender"
-                  className={fieldErrors.sender ? styles.invalid : ""}
-                  value={sender}
-                  onChange={(event) => setSender(event.target.value)}
-                  aria-invalid={fieldErrors.sender ? true : undefined}
-                  aria-describedby={
-                    fieldErrors.sender ? "sender-error" : "sender-hint"
-                  }
-                >
-                  {sender ? null : (
-                    <option value="">Choose a Gmail account</option>
-                  )}
-                  {accounts.map((account) => (
-                    <option key={account.id} value={account.id}>
-                      {account.status === "connected"
-                        ? account.email
-                        : `${account.email} (needs reconnect)`}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {fieldErrors.sender ? (
-                <p id="sender-error" className={styles.fieldError}>
-                  {fieldErrors.sender}
-                </p>
-              ) : (
-                <p id="sender-hint" className={styles.hint}>
-                  {!sender
-                    ? "No sender. Choose a Gmail account."
-                    : selectedAccount && selectedAccount.status !== "connected"
-                      ? "This account needs reconnecting from your dashboard before it can send."
-                      : "Recipients see this address as the sender."}
-                </p>
-              )}
-            </div>
+            <SenderField
+              accounts={accounts}
+              sender={sender}
+              setSender={setSender}
+              selectedAccount={selectedAccount}
+              fieldErrors={fieldErrors}
+            />
             <RecipientField
               id="to"
               label="To"
@@ -952,130 +531,27 @@ export default function ScheduleEditor({
                 </p>
               ) : null}
             </div>
-            <div className={styles.field}>
-              <label htmlFor="message">Message</label>
-              <div
-                className={`${styles.editor} ${fieldErrors.message ? styles.invalid : ""}`}
-              >
-                <div
-                  ref={toolbarRef}
-                  className={styles.toolbar}
-                  role="toolbar"
-                  aria-label="Message formatting"
-                  aria-controls="message"
-                  onKeyDown={handleToolbarKeys}
-                >
-                  {TOOLBAR.map((tool, index) => (
-                    <button
-                      key={tool.command}
-                      type="button"
-                      className={styles.tool}
-                      aria-label={tool.label}
-                      title={
-                        tool.shortcut
-                          ? `${tool.label} (${tool.shortcut})`
-                          : tool.label
-                      }
-                      aria-pressed={
-                        tool.command === "createLink"
-                          ? undefined
-                          : Boolean(activeFormats[tool.command])
-                      }
-                      tabIndex={index === 0 ? 0 : -1}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => format(tool.command)}
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        aria-hidden="true"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        {tool.icon}
-                      </svg>
-                    </button>
-                  ))}
-                </div>
-                {/* biome-ignore lint/a11y/useSemanticElements: a contenteditable region provides rich text editing */}
-                <div
-                  id="message"
-                  ref={bodyRef}
-                  className={styles.body}
-                  role="textbox"
-                  aria-label="Message"
-                  aria-multiline="true"
-                  data-placeholder="Write the message that goes out each time."
-                  aria-invalid={fieldErrors.message ? true : undefined}
-                  aria-describedby={
-                    fieldErrors.message ? "message-error" : undefined
-                  }
-                  tabIndex={0}
-                  contentEditable
-                  suppressContentEditableWarning
-                  onInput={(event) => {
-                    bodyEditedRef.current = true;
-                    dirtyRef.current = true;
-                    setMessageEmpty(!event.currentTarget.innerText.trim());
-                  }}
-                  onKeyDown={handleEditorKeys}
-                />
-              </div>
-              {fieldErrors.message ? (
-                <p id="message-error" className={styles.fieldError}>
-                  {fieldErrors.message}
-                </p>
-              ) : null}
-            </div>
-            <div className={styles.testSend} data-testid="test-send">
-              <div className={styles.testSendRow}>
-                <button
-                  type="button"
-                  className={`${styles.secondary} ${styles.testSendButton}`}
-                  onClick={sendTest}
-                  disabled={testing}
-                  aria-disabled={canSendTest ? undefined : true}
-                  aria-busy={testing || undefined}
-                  aria-describedby="test-send-hint"
-                >
-                  {testing ? (
-                    <>
-                      <span className={styles.spinner} aria-hidden="true" />
-                      Sending…
-                    </>
-                  ) : (
-                    "Send me a test"
-                  )}
-                </button>
-                <p id="test-send-hint" className={styles.testSendHint}>
-                  {testSender ? (
-                    <>
-                      We&apos;ll send it to you at <strong>{userEmail}</strong>{" "}
-                      from <strong>{testSender.email}</strong>.
-                    </>
-                  ) : null}
-                  {testHint ? (
-                    <>
-                      {testSender ? " " : ""}
-                      {testHint}
-                    </>
-                  ) : null}
-                </p>
-              </div>
-              {testError ? (
-                <p className={styles.testSendError} role="alert">
-                  {testError.text}
-                  {testError.reconnect ? (
-                    <>
-                      {" "}
-                      <a href="/dashboard">Reconnect Gmail</a>
-                    </>
-                  ) : null}
-                </p>
-              ) : null}
-            </div>
+            <MessageField
+              bodyRef={bodyRef}
+              activeFormats={activeFormats}
+              format={format}
+              onInput={(event) => {
+                bodyEditedRef.current = true;
+                dirtyRef.current = true;
+                setMessageEmpty(!event.currentTarget.innerText.trim());
+              }}
+              fieldErrors={fieldErrors}
+            />
+            <TestSendPanel
+              userEmail={userEmail}
+              accounts={accounts}
+              sender={sender}
+              selectedAccount={selectedAccount}
+              subject={subject}
+              messageEmpty={messageEmpty}
+              bodyRef={bodyRef}
+              setToast={setToast}
+            />
           </section>
 
           <section className={styles.card} aria-labelledby="schedule-title">
@@ -1084,395 +560,27 @@ export default function ScheduleEditor({
               <p>How often it goes out, and when.</p>
             </div>
             {lockedRule ? (
-              <div className={styles.locked} data-testid="locked-rule">
-                <p className={styles.lockedTitle}>
-                  This schedule uses a repeat pattern the editor can&rsquo;t
-                  change here.
-                </p>
-                <p className={styles.lockedSummary}>{summary}</p>
-                <p className={styles.hint}>
-                  Saving keeps the pattern as it is. To pick a new one, start
-                  over with the options below.
-                </p>
-                <div>
-                  <button
-                    type="button"
-                    className={styles.secondary}
-                    onClick={replaceLockedRule}
-                  >
-                    Replace with a new schedule
-                  </button>
-                </div>
-              </div>
+              <LockedRuleNotice
+                summary={summary}
+                replaceLockedRule={replaceLockedRule}
+              />
             ) : (
-              <fieldset className={styles.fieldset}>
-                <legend className={styles.legend}>Repeat</legend>
-                <div className={styles.segmented}>
-                  {REPEAT_OPTIONS.map((option) => (
-                    <label key={option.value} className={styles.segment}>
-                      <input
-                        id={`repeat-${option.value}`}
-                        type="radio"
-                        name="repeat"
-                        value={option.value}
-                        checked={repeat === option.value}
-                        onChange={() => setRepeat(option.value)}
-                      />
-                      <span>{option.label}</span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
+              <RepeatPicker
+                repeat={repeat}
+                setRepeat={setRepeat}
+                selectedDays={selectedDays}
+                setSelectedDays={setSelectedDays}
+                monthDay={monthDay}
+                setMonthDay={setMonthDay}
+                fieldErrors={fieldErrors}
+              />
             )}
-            {!lockedRule && repeat === "weekly" ? (
-              <fieldset
-                className={styles.fieldset}
-                aria-describedby={fieldErrors.days ? "days-error" : undefined}
-              >
-                <legend className={styles.legend}>Days</legend>
-                <DayChips
-                  value={selectedDays}
-                  onChange={setSelectedDays}
-                  invalid={Boolean(fieldErrors.days)}
-                />
-                <div className={styles.quickPicks}>
-                  <button
-                    type="button"
-                    className={styles.textButton}
-                    onClick={() => setSelectedDays(WEEKDAY_KEYS)}
-                  >
-                    Weekdays
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.textButton}
-                    onClick={() => setSelectedDays(ALL_DAYS)}
-                  >
-                    Every day
-                  </button>
-                </div>
-                {fieldErrors.days ? (
-                  <p id="days-error" className={styles.fieldError}>
-                    {fieldErrors.days}
-                  </p>
-                ) : null}
-              </fieldset>
-            ) : null}
-            {!lockedRule && repeat === "monthly" ? (
-              <div className={styles.field}>
-                <label htmlFor="month-day">Date of month</label>
-                <div className={styles.selectWrap}>
-                  <select
-                    id="month-day"
-                    value={monthDay}
-                    onChange={(event) =>
-                      setMonthDay(Number(event.target.value))
-                    }
-                    aria-describedby="month-day-hint"
-                  >
-                    {MONTH_DAYS.map((day) => (
-                      <option key={day} value={day}>
-                        {ordinal(day)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                {monthDay > 28 ? (
-                  <p id="month-day-hint" className={styles.hint}>
-                    Months without a {ordinal(monthDay)} are skipped.
-                  </p>
-                ) : (
-                  <p id="month-day-hint" className={styles.srOnly}>
-                    Months without this date are skipped.
-                  </p>
-                )}
-              </div>
-            ) : null}
             {!lockedRule && repeat === "custom" ? (
-              <div className={styles.builder} data-testid="custom-builder">
-                <div className={styles.builderRow}>
-                  <label
-                    htmlFor="custom-interval"
-                    className={styles.builderText}
-                  >
-                    Every
-                  </label>
-                  <input
-                    id="custom-interval"
-                    className={`${styles.numberInput} ${fieldErrors.custom ? styles.invalid : ""}`}
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={999}
-                    step={1}
-                    aria-label="Repeat every"
-                    value={custom.interval > 0 ? custom.interval : ""}
-                    onChange={(event) =>
-                      updateCustom({
-                        interval: Math.min(
-                          999,
-                          Math.max(0, Math.floor(Number(event.target.value))),
-                        ),
-                      })
-                    }
-                    aria-invalid={fieldErrors.custom ? true : undefined}
-                    aria-describedby={
-                      fieldErrors.custom ? "custom-error" : undefined
-                    }
-                  />
-                  <div className={styles.selectWrap}>
-                    <select
-                      id="custom-unit"
-                      aria-label="Repeat unit"
-                      value={custom.unit}
-                      onChange={(event) =>
-                        updateCustom({
-                          unit: event.target.value as IntervalUnit,
-                        })
-                      }
-                    >
-                      {INTERVAL_UNITS.map((unit) => (
-                        <option key={unit.key} value={unit.key}>
-                          {custom.interval === 1 ? unit.singular : unit.plural}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                {custom.unit === "weeks" ? (
-                  <fieldset
-                    className={styles.fieldset}
-                    aria-describedby={
-                      fieldErrors.days ? "days-error" : undefined
-                    }
-                  >
-                    <legend className={styles.legend}>On</legend>
-                    <DayChips
-                      value={custom.days}
-                      onChange={(days) => updateCustom({ days })}
-                      invalid={Boolean(fieldErrors.days)}
-                    />
-                    {fieldErrors.days ? (
-                      <p id="days-error" className={styles.fieldError}>
-                        {fieldErrors.days}
-                      </p>
-                    ) : null}
-                  </fieldset>
-                ) : null}
-                {custom.unit === "months" ? (
-                  <fieldset className={styles.fieldset}>
-                    <legend className={styles.legend}>On</legend>
-                    <div className={styles.modeRow}>
-                      <input
-                        id="custom-month-mode-day"
-                        type="radio"
-                        name="custom-month-mode"
-                        value="day"
-                        checked={custom.monthlyMode === "day"}
-                        onChange={() => updateCustom({ monthlyMode: "day" })}
-                      />
-                      <label
-                        htmlFor="custom-month-mode-day"
-                        className={styles.builderText}
-                      >
-                        day
-                      </label>
-                      <div className={styles.selectWrap}>
-                        <select
-                          id="custom-month-day"
-                          aria-label="Day of the month"
-                          value={custom.monthDay}
-                          disabled={custom.monthlyMode !== "day"}
-                          onChange={(event) =>
-                            updateCustom({
-                              monthDay: Number(event.target.value),
-                            })
-                          }
-                        >
-                          {MONTH_DAYS.map((day) => (
-                            <option key={day} value={day}>
-                              {day}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                    <div className={styles.modeRow}>
-                      <input
-                        id="custom-month-mode-weekday"
-                        type="radio"
-                        name="custom-month-mode"
-                        value="weekday"
-                        checked={custom.monthlyMode === "weekday"}
-                        onChange={() =>
-                          updateCustom({ monthlyMode: "weekday" })
-                        }
-                      />
-                      <label
-                        htmlFor="custom-month-mode-weekday"
-                        className={styles.builderText}
-                      >
-                        the
-                      </label>
-                      <div className={styles.selectWrap}>
-                        <select
-                          id="custom-ordinal"
-                          aria-label="Week of the month"
-                          value={custom.ordinal}
-                          disabled={custom.monthlyMode !== "weekday"}
-                          onChange={(event) =>
-                            updateCustom({
-                              ordinal: Number(
-                                event.target.value,
-                              ) as CustomRule["ordinal"],
-                            })
-                          }
-                        >
-                          {ORDINAL_POSITIONS.map((position) => (
-                            <option key={position.value} value={position.value}>
-                              {position.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className={styles.selectWrap}>
-                        <select
-                          id="custom-weekday"
-                          aria-label="Weekday"
-                          value={custom.weekday}
-                          disabled={custom.monthlyMode !== "weekday"}
-                          onChange={(event) =>
-                            updateCustom({
-                              weekday: event.target.value as Weekday,
-                            })
-                          }
-                        >
-                          {WEEKDAYS.map((day) => (
-                            <option key={day.key} value={day.key}>
-                              {day.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                    {custom.monthlyMode === "day" && custom.monthDay > 28 ? (
-                      <p className={styles.hint}>
-                        Months without a {ordinal(custom.monthDay)} are skipped.
-                      </p>
-                    ) : null}
-                  </fieldset>
-                ) : null}
-                {custom.unit === "years" ? (
-                  <fieldset className={styles.fieldset}>
-                    <legend className={styles.legend}>On</legend>
-                    <div className={styles.builderRow}>
-                      <div className={styles.selectWrap}>
-                        <select
-                          id="custom-month"
-                          aria-label="Month"
-                          value={custom.month}
-                          onChange={(event) =>
-                            updateCustom({
-                              month: Number(event.target.value),
-                            })
-                          }
-                        >
-                          {MONTH_NAMES.map((name, index) => (
-                            <option key={name} value={index + 1}>
-                              {name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className={styles.selectWrap}>
-                        <select
-                          id="custom-month-day"
-                          aria-label="Day of the month"
-                          value={custom.monthDay}
-                          onChange={(event) =>
-                            updateCustom({
-                              monthDay: Number(event.target.value),
-                            })
-                          }
-                        >
-                          {MONTH_DAYS.map((day) => (
-                            <option key={day} value={day}>
-                              {day}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  </fieldset>
-                ) : null}
-                <fieldset className={styles.fieldset}>
-                  <legend className={styles.legend}>Ends</legend>
-                  <div className={styles.builderRow}>
-                    <div className={styles.selectWrap}>
-                      <select
-                        id="custom-ends"
-                        aria-label="Ends"
-                        value={custom.ends}
-                        onChange={(event) =>
-                          updateCustom({
-                            ends: event.target.value as CustomRule["ends"],
-                          })
-                        }
-                      >
-                        <option value="never">Never</option>
-                        <option value="on">On</option>
-                        <option value="after">After</option>
-                      </select>
-                    </div>
-                    {custom.ends === "on" ? (
-                      <input
-                        id="custom-end-date"
-                        className={styles.dateInput}
-                        type="date"
-                        aria-label="End date"
-                        value={custom.endDate}
-                        onChange={(event) =>
-                          updateCustom({ endDate: event.target.value })
-                        }
-                      />
-                    ) : null}
-                    {custom.ends === "after" ? (
-                      <>
-                        <input
-                          id="custom-end-count"
-                          className={styles.numberInput}
-                          type="number"
-                          inputMode="numeric"
-                          min={1}
-                          max={999}
-                          step={1}
-                          aria-label="Number of sends"
-                          value={custom.endCount > 0 ? custom.endCount : ""}
-                          onChange={(event) =>
-                            updateCustom({
-                              endCount: Math.min(
-                                999,
-                                Math.max(
-                                  0,
-                                  Math.floor(Number(event.target.value)),
-                                ),
-                              ),
-                            })
-                          }
-                        />
-                        <span className={styles.builderText}>
-                          {custom.endCount === 1 ? "send" : "sends"}
-                        </span>
-                      </>
-                    ) : null}
-                  </div>
-                </fieldset>
-                {fieldErrors.custom ? (
-                  <p id="custom-error" className={styles.fieldError}>
-                    {fieldErrors.custom}
-                  </p>
-                ) : null}
-              </div>
+              <CustomRepeatBuilder
+                custom={custom}
+                updateCustom={updateCustom}
+                fieldErrors={fieldErrors}
+              />
             ) : null}
             {lockedRule ? null : (
               <div className={styles.whenRow}>
@@ -1505,53 +613,12 @@ export default function ScheduleEditor({
               </div>
             )}
 
-            <div className={styles.summary} data-testid="schedule-summary">
-              <RepeatIcon />
-              <div>
-                <strong>{summary}</strong>
-                <small>
-                  {firstSend
-                    ? `First send ${firstSend.weekday}, ${firstSend.month} ${firstSend.day} at ${firstSend.time}`
-                    : "Finish the schedule to see the first send."}
-                </small>
-              </div>
-            </div>
-
-            <div className={styles.previewHead}>
-              <h3>Next 5 send times</h3>
-              <span className={styles.zoneTag}>{zoneName}</span>
-            </div>
-            <ol className={styles.preview} data-testid="next-send-preview">
-              {nextSends.length ? (
-                nextSends.map((date) => {
-                  const parts = sendTimeParts(date, timezone);
-                  const longWeekday = new Intl.DateTimeFormat("en-US", {
-                    weekday: "long",
-                    timeZone: timezone,
-                  }).format(date);
-                  return (
-                    <li key={date.toISOString()}>
-                      <span className={styles.dateTile} aria-hidden="true">
-                        <span className={styles.tileMonth}>{parts.month}</span>
-                        <strong className={styles.tileDay}>{parts.day}</strong>
-                      </span>
-                      <span className={styles.when}>
-                        <strong className={styles.whenTitle}>
-                          {longWeekday} · {parts.time}
-                        </strong>
-                        <span className={styles.whenDate}>
-                          {parts.month} {parts.day}, {parts.year}
-                        </span>
-                      </span>
-                    </li>
-                  );
-                })
-              ) : (
-                <li className={styles.previewEmpty}>
-                  Finish the repeat pattern and time zone to preview send times.
-                </li>
-              )}
-            </ol>
+            <NextSendsPreview
+              summary={summary}
+              nextSends={nextSends}
+              timezone={timezone}
+              zoneName={zoneName}
+            />
           </section>
 
           {error ? (
