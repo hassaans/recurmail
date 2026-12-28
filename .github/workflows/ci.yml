@@ -37,7 +37,7 @@ jobs:
       - run: pnpm typecheck
       - name: Typecheck the browser tests
         run: pnpm exec tsc -p e2e/tsconfig.json --noEmit
-      - run: pnpm lint
+      - run: pnpm exec biome check --error-on-warnings .
       - run: pnpm test
       - name: Build the web app
         run: pnpm --filter @recurmail/web build
