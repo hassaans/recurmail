@@ -999,8 +999,9 @@ describe("sender store", () => {
     ]);
     const [first, ...none] = await sender.claim(1);
     assert.deepEqual(none, []);
-    const { scheduled_for, ...row } = first;
+    const { scheduled_for, claim_id, ...row } = first;
     sameInstant(scheduled_for, older.next_send_at);
+    assert.match(claim_id, /^[0-9a-f-]{36}$/);
     assert.deepEqual(row, {
       schedule_id: older.id,
       user_id: user.id,
@@ -1016,13 +1017,16 @@ describe("sender store", () => {
       rrule: older.rrule,
       timezone: older.timezone,
     });
-    await claimOne(newer);
+    const second = await claimOne(newer);
+    assert.notEqual(second.claim_id, claim_id);
     assert.deepEqual(await sender.claim(50), []);
-    for (const { id } of [older, newer]) {
+    for (const claimed of [first, second]) {
+      const id = claimed.schedule_id;
       assert.equal((await read(id)).status, "sending");
       await sender.complete({
         scheduleId: id,
-        scheduledFor: older.next_send_at,
+        claimId: claimed.claim_id,
+        scheduledFor: claimed.scheduled_for,
         status: "sent",
         nextSendAt: null,
       });
@@ -1033,10 +1037,11 @@ describe("sender store", () => {
 
   test("completes a claim and records it in the user's history", async () => {
     const schedule = await due(5);
-    const { scheduled_for } = await claimOne(schedule);
+    const { scheduled_for, claim_id } = await claimOne(schedule);
     const next = "2099-03-03T09:00:00.000Z";
     const sent = {
       scheduleId: schedule.id,
+      claimId: claim_id,
       scheduledFor: scheduled_for,
       status: "sent",
       nextSendAt: next,
@@ -1052,14 +1057,18 @@ describe("sender store", () => {
     sameInstant(log.scheduled_for, scheduled_for);
     const [stored] = await admin(`send_log?id=eq.${log.id}`);
     assert.equal(stored.gmail_message_id, "gmail-message-1");
-    // A second completion has no claim to complete.
-    await failedWith(
-      sender.complete(sent),
-      400,
-      "P0001",
-      /schedule is not claimed/,
+    // The sender repeats a completion whose response it lost. That adds no
+    // history and does not move the schedule again.
+    await sender.complete({ ...sent, nextSendAt: "2099-04-04T09:00:00.000Z" });
+    await sender.recordFailure({
+      ...sent,
+      errorCode: "post_send_store_failed",
+    });
+    sameInstant((await read(schedule.id)).next_send_at, next);
+    assert.deepEqual(
+      (await history(schedule.id)).map((row) => row.status),
+      ["sent"],
     );
-    assert.equal((await history(schedule.id)).length, 1);
     // The history is the owner's alone, and nobody can write to it.
     assert.deepEqual(
       await schedules.history(user.id, schedule.id, bob.token),
@@ -1084,9 +1093,10 @@ describe("sender store", () => {
       ["failed", "gmail_400"],
     ]) {
       const schedule = await due(5);
-      const { scheduled_for } = await claimOne(schedule);
+      const { scheduled_for, claim_id } = await claimOne(schedule);
       await sender.complete({
         scheduleId: schedule.id,
+        claimId: claim_id,
         scheduledFor: scheduled_for,
         status,
         nextSendAt: null,
@@ -1105,10 +1115,17 @@ describe("sender store", () => {
     await admin(`schedules?id=eq.${schedule.id}`, "PATCH", {
       updated_at: minutesAgo(11),
     });
-    // Same columns and values as the claim, so the engine can treat them alike.
-    assert.deepEqual(await sender.reclaimStaleSending("10 minutes"), [claimed]);
+    // Same columns and values as the claim, so the engine can treat them
+    // alike, but a new claim id.
+    const [recovered, ...rest] = await sender.reclaimStaleSending("10 minutes");
+    assert.deepEqual(rest, []);
+    assert.notEqual(recovered.claim_id, claimed.claim_id);
+    assert.deepEqual({ ...recovered, claim_id: claimed.claim_id }, claimed);
+    // Recovery holds the row, so an overlapping run does not get it as well.
+    assert.deepEqual(await sender.reclaimStaleSending("10 minutes"), []);
     const failure = {
       scheduleId: schedule.id,
+      claimId: recovered.claim_id,
       scheduledFor: claimed.scheduled_for,
       errorCode: "claim_expired",
     };
@@ -1116,13 +1133,82 @@ describe("sender store", () => {
     assert.equal((await read(schedule.id)).status, "sending");
     const [log] = await history(schedule.id);
     assert.deepEqual([log.status, log.error_code], ["failed", "claim_expired"]);
+    // The run that lost the claim cannot complete it, but its email counts.
+    await sender.complete({
+      ...failure,
+      claimId: claimed.claim_id,
+      status: "sent",
+      nextSendAt: "2099-03-03T09:00:00.000Z",
+      errorCode: undefined,
+    });
+    assert.equal((await read(schedule.id)).status, "sending");
     await sender.complete({ ...failure, status: "failed", nextSendAt: null });
-    await failedWith(
-      sender.recordFailure(failure),
-      400,
-      "P0001",
-      /schedule is not sending/,
+    assert.equal((await read(schedule.id)).status, "paused");
+    assert.deepEqual(
+      (await history(schedule.id)).map((row) => row.status).sort(),
+      ["failed", "sent"],
     );
+  });
+
+  // Audit DB-02, DB-03 and DB-08, through the same requests the web app makes.
+  test("pausing all or editing during a send keeps the change and the history", async () => {
+    const newDate = "2099-05-05T09:00:00.000Z";
+    const paused = await due(5);
+    const pausedClaim = await claimOne(paused);
+    assert.ok((await schedules.pauseAll(user.id, user.token)) >= 1);
+    const edited = await due(5);
+    const editedClaim = await claimOne(edited);
+    await schedules.update(
+      user.id,
+      edited.id,
+      { rrule: "FREQ=MONTHLY", next_send_at: newDate },
+      user.token,
+    );
+    for (const claimed of [pausedClaim, editedClaim])
+      await sender.complete({
+        scheduleId: claimed.schedule_id,
+        claimId: claimed.claim_id,
+        scheduledFor: claimed.scheduled_for,
+        status: "sent",
+        nextSendAt: "2099-03-03T09:00:00.000Z",
+      });
+    assert.equal((await read(paused.id)).status, "paused");
+    const row = await read(edited.id);
+    assert.equal(row.status, "active");
+    sameInstant(row.next_send_at, newDate);
+    for (const { id } of [paused, edited])
+      assert.deepEqual(
+        (await history(id)).map((log) => log.status),
+        ["sent"],
+      );
+  });
+
+  // The function deployed before migration 0016 names no claim.
+  test("the completion RPCs still work without a claim id", async () => {
+    const schedule = await due(5);
+    const { scheduled_for } = await claimOne(schedule);
+    const call = (name, body) =>
+      api(`/rest/v1/rpc/${name}`, {
+        method: "POST",
+        headers: { apikey: SECRET_KEY },
+        body: {
+          p_schedule_id: schedule.id,
+          p_scheduled_for: scheduled_for,
+          ...body,
+        },
+      });
+    const failure = await call("record_sender_failure", {
+      p_error_code: "post_send_store_failed",
+    });
+    assert.equal(failure.status, 204);
+    const completion = await call("complete_due_schedule", {
+      p_status: "failed",
+      p_next_send_at: "2099-03-03T09:00:00.000Z",
+      p_message_id: null,
+      p_error_code: "gmail_400",
+    });
+    assert.equal(completion.status, 204);
+    assert.equal((await read(schedule.id)).status, "active");
   });
 
   test("a revoked grant pauses one account and queues one notice", async () => {
@@ -1195,8 +1281,8 @@ describe("sender store", () => {
     assert.deepEqual(await sender.claimReconnectNotices(20), []);
   });
 
-  // Audit DB-21: the header test in index_test.ts passes both of these to a
-  // fake that accepts them.
+  // Audit DB-21: the fakes in the Deno tests accept any argument, and once
+  // passed both of these.
   test("a timestamp is not an interval, and notice codes are checked", async () => {
     await failedWith(
       sender.reclaimStaleSending("2026-10-14T00:00:00.000Z"),

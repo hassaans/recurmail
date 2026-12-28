@@ -1177,18 +1177,18 @@ const server = createServer(async (req, res) => {
         )
       )
         return reply(400, { error: "unknown schedule column" });
-      const filters = ["id", "status"].map((field) => [
-        field,
-        url.searchParams.get(field),
-      ]);
-      if (
-        filters.some(([, value]) => value !== null && !value.startsWith("eq."))
-      )
+      const filters = ["id", "status"].map((field) => {
+        const value = url.searchParams.get(field);
+        if (value === null) return [field, null];
+        if (value.startsWith("eq.")) return [field, [value.slice(3)]];
+        return [field, /^in\.\((.+)\)$/.exec(value)?.[1].split(",") ?? []];
+      });
+      if (filters.some(([, values]) => values?.length === 0))
         return reply(400, { error: "unsupported schedule filter" });
       const matches = (row) =>
         row.user_id === identity.user.id &&
         filters.every(
-          ([field, value]) => value === null || `eq.${row[field]}` === value,
+          ([field, values]) => values === null || values.includes(row[field]),
         );
       const project = (row) =>
         Object.fromEntries(

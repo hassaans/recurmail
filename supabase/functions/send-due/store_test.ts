@@ -19,6 +19,7 @@ Deno.test("store void RPC callers accept 204 responses", async () => {
   await store.markReconnectNoticeFailed("notice-2", "resend_http_500");
   await store.complete({
     scheduleId: "schedule-1",
+    claimId: "claim-1",
     scheduledFor: "2026-10-14T17:00:00.000Z",
     status: "sent",
     nextSendAt: "2026-10-15T17:00:00.000Z",
@@ -34,6 +35,7 @@ Deno.test("store void RPC callers accept 204 responses", async () => {
   });
   await store.recordFailure({
     scheduleId: "schedule-3",
+    claimId: "claim-1",
     scheduledFor: "2026-10-14T17:00:00.000Z",
     errorCode: "send_failed",
   });
@@ -96,6 +98,46 @@ Deno.test("reconnect RPC names the schedule, owner and connection", async () => 
         p_reconnect_url: "https://app.example.test/connect",
       }),
     "mark_gmail_reconnect_needed receives every per-connection argument",
+  );
+});
+
+Deno.test("completion and failure RPCs name the claim", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const store = createStore(
+    "https://db.example.test",
+    "service-key",
+    async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    },
+  );
+  const claim = {
+    scheduleId: "schedule-1",
+    claimId: "claim-1",
+    scheduledFor: "2026-10-14T17:00:00.000Z",
+  };
+  await store.complete({ ...claim, status: "sent", nextSendAt: null });
+  await store.recordFailure({ ...claim, errorCode: "post_send_store_failed" });
+  assert(
+    JSON.stringify(bodies) ===
+      JSON.stringify([
+        {
+          p_schedule_id: "schedule-1",
+          p_scheduled_for: "2026-10-14T17:00:00.000Z",
+          p_status: "sent",
+          p_next_send_at: null,
+          p_message_id: null,
+          p_error_code: null,
+          p_claim_id: "claim-1",
+        },
+        {
+          p_schedule_id: "schedule-1",
+          p_scheduled_for: "2026-10-14T17:00:00.000Z",
+          p_error_code: "post_send_store_failed",
+          p_claim_id: "claim-1",
+        },
+      ]),
+    "both RPCs receive p_claim_id",
   );
 });
 
