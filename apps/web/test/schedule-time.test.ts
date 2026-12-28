@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   describeCadence,
-  formatClock,
   formatClockWithZone,
+  formatInstantTime,
   formatScheduleTime,
   repeatLabel,
   repeatSummary,
@@ -17,7 +17,7 @@ describe("formatScheduleTime", () => {
         year: false,
       }),
     ).toBe("Fri, Oct 16 at 6:25 AM PKT");
-    expect(formatClock("2026-10-16T01:25:00.000Z", "Asia/Karachi")).toBe(
+    expect(formatInstantTime("2026-10-16T01:25:00.000Z", "Asia/Karachi")).toBe(
       "6:25 AM",
     );
     expect(
@@ -130,12 +130,12 @@ describe("cadence wording", () => {
       "Every 2 weeks on Friday",
     );
     expect(repeatSummary("FREQ=MONTHLY;BYMONTHDAY=1")).toBe(
-      "Every month on day 1",
+      "On the 1st of every month",
     );
     expect(repeatSummary("DTSTART:20261001T090000Z\nRRULE:FREQ=DAILY")).toBe(
       "Every day",
     );
-    expect(repeatSummary("FREQ=HOURLY")).toBe("Custom recurring schedule");
+    expect(repeatSummary("FREQ=HOURLY")).toBe("Every hour");
   });
 
   it("adds the schedule-local send time from the rule", () => {
@@ -168,6 +168,7 @@ describe("cadence wording", () => {
   it("labels card strips", () => {
     expect(repeatLabel("FREQ=DAILY")).toBe("Daily");
     expect(repeatLabel("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR")).toBe("Weekdays");
+    expect(repeatLabel("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU")).toBe("Daily");
     expect(repeatLabel("FREQ=WEEKLY;BYDAY=MO")).toBe("Weekly");
     expect(repeatLabel("FREQ=MONTHLY;BYMONTHDAY=1")).toBe("Monthly");
     expect(repeatLabel("FREQ=WEEKLY;INTERVAL=2;BYDAY=FR")).toBe(

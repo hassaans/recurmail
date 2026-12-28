@@ -12,7 +12,7 @@ import {
   createAnalyticsStore,
 } from "../lib/analytics-store";
 import { createAuthHandlers, sessionCookie } from "../lib/auth-flow";
-import { describeSchedule } from "../lib/schedules";
+import { scheduleAnalyticsProperties } from "../lib/schedules";
 import {
   cookiePair,
   OWNER_USER_ID,
@@ -248,7 +248,7 @@ describe("server-side tracking", () => {
 
   it("describes a schedule without its recipients or content", () => {
     expect(
-      describeSchedule({
+      scheduleAnalyticsProperties({
         rrule: "DTSTART:20261019T090000Z\nRRULE:FREQ=WEEKLY;BYDAY=MO",
         to: ["a@example.test", "b@example.test"],
         cc: ["c@example.test"],
@@ -257,7 +257,7 @@ describe("server-side tracking", () => {
       }),
     ).toEqual({ frequency: "weekly", recipients: "2-5", html: true });
     expect(
-      describeSchedule({
+      scheduleAnalyticsProperties({
         rrule: "FREQ=MONTHLY",
         to: ["a@example.test"],
         cc: [],
@@ -266,7 +266,7 @@ describe("server-side tracking", () => {
       }),
     ).toEqual({ frequency: "monthly", recipients: "1", html: false });
     expect(
-      describeSchedule({
+      scheduleAnalyticsProperties({
         rrule: "nonsense",
         to: Array(30).fill("a@example.test"),
         cc: [],

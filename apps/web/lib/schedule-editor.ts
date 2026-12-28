@@ -1,5 +1,16 @@
 import { nextOccurrence, presets, type Weekday } from "@recurmail/core";
 import {
+  describeRepeat,
+  describeTimes,
+  formatWallTime,
+  type OrdinalPosition,
+  parseRule,
+  type RuleFields,
+  repeatsWithinDay,
+  sortWeekdays,
+  WEEKDAY_ORDER,
+} from "./describe-rule";
+import {
   ABBREVIATIONS,
   CANONICAL_TO_LEGACY,
   CITY_ZONES,
@@ -8,22 +19,23 @@ import {
   LEGACY_ZONE_IDS,
 } from "./time-zone-aliases";
 
+export { isMailboxAddress as isValidAddress } from "@recurmail/core";
+export {
+  formatWallTime,
+  MONTH_NAMES,
+  ORDINAL_POSITIONS,
+  type OrdinalPosition,
+  ordinal,
+  parseRule,
+  sortWeekdays,
+  WEEKDAYS,
+} from "./describe-rule";
+
 // Pure helpers for the schedule editor. Nothing here touches the DOM, so the
 // editor can render on the server and the helpers can run under vitest.
 
 export type Repeat = "daily" | "weekly" | "monthly" | "custom";
 
-export const WEEKDAYS: { key: Weekday; name: string; letter: string }[] = [
-  { key: "MO", name: "Monday", letter: "M" },
-  { key: "TU", name: "Tuesday", letter: "T" },
-  { key: "WE", name: "Wednesday", letter: "W" },
-  { key: "TH", name: "Thursday", letter: "T" },
-  { key: "FR", name: "Friday", letter: "F" },
-  { key: "SA", name: "Saturday", letter: "S" },
-  { key: "SU", name: "Sunday", letter: "S" },
-];
-
-const WEEKDAY_ORDER: Weekday[] = WEEKDAYS.map((day) => day.key);
 const SHORT_TO_KEY: Record<string, Weekday> = {
   Mon: "MO",
   Tue: "TU",
@@ -47,43 +59,6 @@ export function splitAddresses(value: string): string[] {
     result.push(item);
   }
   return result;
-}
-
-/** Mirror of the server's recipient check so bad chips are flagged before save. */
-export function isValidAddress(email: string): boolean {
-  if (/[\r\n]/.test(email)) return false;
-  const parts = email.split("@");
-  if (parts.length !== 2 || email.length > 254) return false;
-  const [local, domain] = parts;
-  if (
-    local.length === 0 ||
-    local.length > 64 ||
-    !/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local) ||
-    local.startsWith(".") ||
-    local.endsWith(".") ||
-    local.includes("..")
-  ) {
-    return false;
-  }
-  return domain
-    .split(".")
-    .every((label) =>
-      /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label),
-    );
-}
-
-export function parseRule(rule: string): Record<string, string> {
-  const line =
-    rule.split(/\r?\n/).find((part) => /^RRULE:/i.test(part)) ?? rule;
-  return Object.fromEntries(
-    line
-      .replace(/^RRULE:/i, "")
-      .split(";")
-      .map((field) => {
-        const [key, value] = field.split("=", 2);
-        return [key?.toUpperCase(), value ?? ""];
-      }),
-  );
 }
 
 /** Which editor mode an existing RRULE maps to. Weekday-only rules load as weekly. */
@@ -160,29 +135,6 @@ export function localTimeFromRule(
   if (!hour || !minute) return null;
   const time = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
   return isClockTime(time) ? time : null;
-}
-
-export function sortWeekdays(days: readonly Weekday[]): Weekday[] {
-  return WEEKDAY_ORDER.filter((day) => days.includes(day));
-}
-
-/** "09:05" → "9:05 AM". Invalid input is returned unchanged. */
-export function formatClock(time: string): string {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(time);
-  if (!match) return time;
-  const hour = Number(match[1]);
-  const minute = match[2];
-  if (hour > 23 || Number(minute) > 59) return time;
-  const suffix = hour < 12 ? "AM" : "PM";
-  const twelveHour = hour % 12 === 0 ? 12 : hour % 12;
-  return `${twelveHour}:${minute} ${suffix}`;
-}
-
-export function ordinal(day: number): string {
-  const mod100 = day % 100;
-  if (mod100 >= 11 && mod100 <= 13) return `${day}th`;
-  const suffix = { 1: "st", 2: "nd", 3: "rd" }[(day % 10) as 1 | 2 | 3] ?? "th";
-  return `${day}${suffix}`;
 }
 
 export function isKnownTimeZone(id: string): boolean {
@@ -548,11 +500,6 @@ export function scheduleDefaults(
   return { weekday, time: `${String(nextHour).padStart(2, "0")}:00` };
 }
 
-function listNames(names: string[]): string {
-  if (names.length <= 1) return names.join("");
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
-
 export interface SummaryInput {
   repeat: Repeat;
   days: readonly Weekday[];
@@ -572,7 +519,6 @@ export interface SummaryInput {
 export type IntervalUnit = "days" | "weeks" | "months" | "years";
 export type MonthlyMode = "day" | "weekday";
 export type EndsMode = "never" | "on" | "after";
-export type OrdinalPosition = 1 | 2 | 3 | 4 | -1;
 
 export const INTERVAL_UNITS: {
   key: IntervalUnit;
@@ -583,29 +529,6 @@ export const INTERVAL_UNITS: {
   { key: "weeks", singular: "week", plural: "weeks" },
   { key: "months", singular: "month", plural: "months" },
   { key: "years", singular: "year", plural: "years" },
-];
-
-export const ORDINAL_POSITIONS: { value: OrdinalPosition; name: string }[] = [
-  { value: 1, name: "first" },
-  { value: 2, name: "second" },
-  { value: 3, name: "third" },
-  { value: 4, name: "fourth" },
-  { value: -1, name: "last" },
-];
-
-export const MONTH_NAMES = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
 ];
 
 export interface CustomRule {
@@ -763,6 +686,25 @@ function freshAnchorDate(
   return `${pad(date.getUTCFullYear(), 4)}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}`;
 }
 
+/** The fields that say how often and on which dates the builder state repeats. */
+function customRepeatFields(custom: CustomRule): RuleFields {
+  const interval = Math.max(1, Math.floor(custom.interval || 1));
+  const fields: RuleFields = { FREQ: FREQ_BY_UNIT[custom.unit] };
+  if (interval > 1) fields.INTERVAL = String(interval);
+  if (custom.unit === "weeks") {
+    const days = sortWeekdays(custom.days);
+    if (days.length > 0) fields.BYDAY = days.join(",");
+  } else if (custom.unit === "months") {
+    if (custom.monthlyMode === "weekday")
+      fields.BYDAY = `${custom.ordinal}${custom.weekday}`;
+    else fields.BYMONTHDAY = String(custom.monthDay);
+  } else if (custom.unit === "years") {
+    fields.BYMONTH = String(custom.month);
+    fields.BYMONTHDAY = String(custom.monthDay);
+  }
+  return fields;
+}
+
 /**
  * The rule text for the builder state, or "" when the state cannot form a rule
  * (an invalid time). A floating DTSTART line is included whenever the interval
@@ -776,19 +718,10 @@ export function buildCustomRule(
 ): string {
   const clock = parseClock(time);
   if (!clock) return "";
-  const interval = Math.max(1, Math.floor(custom.interval || 1));
-  const fields = [`FREQ=${FREQ_BY_UNIT[custom.unit]}`];
-  if (interval > 1) fields.push(`INTERVAL=${interval}`);
-  if (custom.unit === "weeks") {
-    const days = sortWeekdays(custom.days);
-    if (days.length > 0) fields.push(`BYDAY=${days.join(",")}`);
-  } else if (custom.unit === "months") {
-    if (custom.monthlyMode === "weekday")
-      fields.push(`BYDAY=${custom.ordinal}${custom.weekday}`);
-    else fields.push(`BYMONTHDAY=${custom.monthDay}`);
-  } else if (custom.unit === "years") {
-    fields.push(`BYMONTH=${custom.month}`, `BYMONTHDAY=${custom.monthDay}`);
-  }
+  const repeat = customRepeatFields(custom);
+  const fields = Object.entries(repeat).map(
+    ([key, value]) => `${key}=${value}`,
+  );
   fields.push(`BYHOUR=${clock.hour}`, `BYMINUTE=${clock.minute}`, "BYSECOND=0");
   if (custom.ends === "on" && /^\d{4}-\d{2}-\d{2}$/.test(custom.endDate)) {
     fields.push(`UNTIL=${custom.endDate.replace(/-/g, "")}T235959`);
@@ -796,7 +729,7 @@ export function buildCustomRule(
     fields.push(`COUNT=${Math.max(1, Math.floor(custom.endCount || 1))}`);
   }
   const body = fields.join(";");
-  if (interval === 1 && custom.ends !== "after") return body;
+  if (!repeat.INTERVAL && custom.ends !== "after") return body;
   const anchorDate =
     custom.anchor?.slice(0, 8) ?? freshAnchorDate(now, timeZone, clock);
   const anchor = `${anchorDate}T${pad(clock.hour)}${pad(clock.minute)}00`;
@@ -1137,17 +1070,6 @@ export function changedRuleFields(
   };
 }
 
-function weekdayName(key: Weekday): string {
-  return WEEKDAYS.find((day) => day.key === key)?.name ?? key;
-}
-
-function ordinalName(position: OrdinalPosition): string {
-  return (
-    ORDINAL_POSITIONS.find((item) => item.value === position)?.name ??
-    String(position)
-  );
-}
-
 function endsText(custom: Pick<CustomRule, "ends" | "endDate" | "endCount">) {
   if (custom.ends === "on" && custom.endDate)
     return `, until ${formatDateWords(custom.endDate)}`;
@@ -1156,6 +1078,8 @@ function endsText(custom: Pick<CustomRule, "ends" | "endDate" | "endCount">) {
   return "";
 }
 
+const PICK_A_DAY = "Pick at least one day";
+
 /** "Every 2 weeks on Monday and Friday at 9:00 AM, Pakistan Time, for 10 sends". */
 export function describeCustomRule(
   custom: CustomRule,
@@ -1163,54 +1087,10 @@ export function describeCustomRule(
   timeZone: string,
   at: Date = new Date(),
 ): string {
-  const interval = Math.max(1, Math.floor(custom.interval || 1));
-  let head: string;
-  if (custom.unit === "days") {
-    head = interval > 1 ? `Every ${interval} days` : "Every day";
-  } else if (custom.unit === "weeks") {
-    const days = sortWeekdays(custom.days);
-    if (days.length === 0) return "Pick at least one day";
-    const names = listNames(days.map(weekdayName));
-    if (interval > 1) head = `Every ${interval} weeks on ${names}`;
-    else if (days.length === 7) head = "Every day";
-    else if (days.join(",") === "MO,TU,WE,TH,FR") head = "Every weekday";
-    else head = `Every ${names}`;
-  } else if (custom.unit === "months") {
-    const on =
-      custom.monthlyMode === "weekday"
-        ? `the ${ordinalName(custom.ordinal)} ${weekdayName(custom.weekday)}`
-        : `the ${ordinal(custom.monthDay)}`;
-    head =
-      interval > 1
-        ? `Every ${interval} months on ${on}`
-        : `On ${on} of every month`;
-  } else {
-    const on = `${MONTH_NAMES[custom.month - 1] ?? custom.month} ${custom.monthDay}`;
-    head =
-      interval > 1 ? `Every ${interval} years on ${on}` : `Every year on ${on}`;
-  }
+  if (custom.unit === "weeks" && custom.days.length === 0) return PICK_A_DAY;
+  const head = describeRepeat(customRepeatFields(custom), "every-day-name");
   const zone = timeZoneRegionName(timeZone, at);
-  return `${head} at ${formatClock(time)}, ${zone}${endsText(custom)}`;
-}
-
-function describeMonthDay(value: string): string {
-  const number = Number(value);
-  if (Number.isNaN(number)) return value;
-  if (number === -1) return "last day";
-  if (number < 0) return `${ordinal(-number)}-to-last day`;
-  return ordinal(number);
-}
-
-function describeByDay(value: string): string {
-  const match = /^(-?\d+)?(MO|TU|WE|TH|FR|SA|SU)$/i.exec(value);
-  if (!match) return value;
-  const name = weekdayName(match[2].toUpperCase() as Weekday);
-  if (!match[1]) return name;
-  const position = Number(match[1]);
-  if (position === -1) return `the last ${name}`;
-  if (position < 0) return `the ${ordinal(-position)}-to-last ${name}`;
-  const named = ORDINAL_POSITIONS.find((item) => item.value === position);
-  return `the ${named ? named.name : ordinal(position)} ${name}`;
+  return `${head} at ${formatWallTime(time)}, ${zone}${endsText(custom)}`;
 }
 
 /**
@@ -1223,61 +1103,15 @@ export function describeRuleText(
   at: Date = new Date(),
 ): string {
   const fields = parseRule(rule);
-  const unitNames: Record<string, string> = {
-    SECONDLY: "second",
-    MINUTELY: "minute",
-    HOURLY: "hour",
-    DAILY: "day",
-    WEEKLY: "week",
-    MONTHLY: "month",
-    YEARLY: "year",
-  };
-  const unit = unitNames[fields.FREQ ?? ""] ?? "period";
-  const interval = Number(fields.INTERVAL ?? "1");
-  const parts = [interval > 1 ? `Every ${interval} ${unit}s` : `Every ${unit}`];
-  if (fields.BYMONTH) {
-    parts.push(
-      `in ${listNames(
-        fields.BYMONTH.split(",").map(
-          (month) => MONTH_NAMES[Number(month) - 1] ?? month,
-        ),
-      )}`,
-    );
-  }
-  if (fields.BYWEEKNO)
-    parts.push(`in week ${listNames(fields.BYWEEKNO.split(","))}`);
-  if (fields.BYYEARDAY)
-    parts.push(`on day ${listNames(fields.BYYEARDAY.split(","))} of the year`);
-  if (fields.BYMONTHDAY)
-    parts.push(
-      `on the ${listNames(fields.BYMONTHDAY.split(",").map(describeMonthDay))}`,
-    );
-  if (fields.BYDAY)
-    parts.push(`on ${listNames(fields.BYDAY.split(",").map(describeByDay))}`);
-  if (fields.BYSETPOS) {
-    const positions = fields.BYSETPOS.split(",").map((position) =>
-      position === "-1" ? "last" : ordinal(Number(position)),
-    );
-    parts.push(`keeping only the ${listNames(positions)} match`);
-  }
   const lines = ruleLines(rule);
   const anchor = lines?.start ? anchorFromStart(lines.start, timeZone) : null;
-  if (fields.BYHOUR) {
-    const hours = fields.BYHOUR.split(",");
-    const minutes = fields.BYMINUTE?.split(",") ?? ["0"];
-    const times: string[] = [];
-    for (const hour of hours) {
-      for (const minute of minutes) {
-        times.push(formatClock(`${hour}:${minute.padStart(2, "0")}`));
-      }
-    }
-    parts.push(`at ${listNames(times)}`);
-  } else if (anchor) {
-    parts.push(
-      `at ${formatClock(`${anchor.slice(9, 11)}:${anchor.slice(11, 13)}`)}`,
-    );
-  }
-  let text = `${parts.join(" ")}, ${timeZoneRegionName(timeZone, at)}`;
+  const times =
+    describeTimes(fields) ??
+    (anchor && !repeatsWithinDay(fields)
+      ? formatWallTime(`${anchor.slice(9, 11)}:${anchor.slice(11, 13)}`)
+      : null);
+  const repeat = describeRepeat(fields, "every-day-name");
+  let text = `${repeat}${times ? ` at ${times}` : ""}, ${timeZoneRegionName(timeZone, at)}`;
   if (anchor) {
     const startDate = `${anchor.slice(0, 4)}-${anchor.slice(4, 6)}-${anchor.slice(6, 8)}`;
     const today = zoneDate(at, timeZone);
@@ -1357,25 +1191,21 @@ export function normalizeLink(input: string): string | null {
 
 /** One-line description such as "Every Monday at 9:00 AM, Pakistan Time". */
 export function describeSchedule(input: SummaryInput): string {
-  const clock = formatClock(input.time);
   const zone = timeZoneRegionName(input.timeZone, input.at ?? new Date());
-  const tail = `at ${clock}, ${zone}`;
-  if (input.repeat === "daily") return `Every day ${tail}`;
-  if (input.repeat === "monthly")
-    return `On the ${ordinal(input.monthDay)} of every month ${tail}`;
+  const tail = `at ${formatWallTime(input.time)}, ${zone}`;
   if (input.repeat === "custom") {
     return input.custom
       ? describeCustomRule(input.custom, input.time, input.timeZone, input.at)
       : `Custom rule ${tail}`;
   }
-  const days = sortWeekdays(input.days);
-  if (days.length === 0) return "Pick at least one day";
-  if (days.length === 7) return `Every day ${tail}`;
-  if (days.join(",") === "MO,TU,WE,TH,FR") return `Every weekday ${tail}`;
-  const names = days.map(
-    (key) => WEEKDAYS.find((day) => day.key === key)?.name ?? key,
-  );
-  return `Every ${listNames(names)} ${tail}`;
+  let fields: RuleFields = { FREQ: "DAILY" };
+  if (input.repeat === "monthly")
+    fields = { FREQ: "MONTHLY", BYMONTHDAY: String(input.monthDay) };
+  if (input.repeat === "weekly") {
+    if (input.days.length === 0) return PICK_A_DAY;
+    fields = { FREQ: "WEEKLY", BYDAY: input.days.join(",") };
+  }
+  return `${describeRepeat(fields, "every-day-name")} ${tail}`;
 }
 
 export interface SendTimeParts {

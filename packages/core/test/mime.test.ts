@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildMime, type MimeMessage } from "../src/index.js";
+import { buildMime, isMailboxAddress, type MimeMessage } from "../src/index.js";
 
 function decode64(value: string): string {
   const binary = atob(
@@ -189,5 +189,61 @@ describe("buildMime", () => {
     expect(() => buildMime(message({ date: new Date(Number.NaN) }))).toThrow(
       /Date/,
     );
+  });
+});
+
+describe("isMailboxAddress", () => {
+  const label63 = "d".repeat(63);
+  // 64 + "@" + 189 characters: exactly 254.
+  const longest = `${"x".repeat(64)}@${label63}.${label63}.${"d".repeat(61)}`;
+
+  it.each([
+    "a@b",
+    "user@localhost",
+    "first.last+tag@sub.example.co",
+    "UPPER@EXAMPLE.TEST",
+    "!#$%&'*+/=?^_`{|}~-@example.test",
+    "user@1.2.3.4",
+    "user@xn--bcher-kva.example",
+    `${"x".repeat(64)}@example.test`,
+    `user@${label63}.test`,
+    longest,
+  ])("accepts %s", (address) => {
+    expect(isMailboxAddress(address)).toBe(true);
+    expect(() => buildMime(message({ to: [address] }))).not.toThrow();
+  });
+
+  it.each([
+    ["empty text", ""],
+    ["no @", "example.test"],
+    ["two @", "a@b@example.test"],
+    ["an empty local part", "@example.test"],
+    ["an empty domain", "user@"],
+    ["a leading dot", ".user@example.test"],
+    ["a trailing dot", "user.@example.test"],
+    ["consecutive dots", "a..b@example.test"],
+    ["a 65-character local part", `${"x".repeat(65)}@example.test`],
+    ["a 64-character domain label", `user@${"d".repeat(64)}.test`],
+    ["more than 254 characters", `${longest}d`],
+    ["an empty domain label", "user@example..test"],
+    ["a trailing domain dot", "user@example.test."],
+    ["a label starting with a hyphen", "user@-bad.example"],
+    ["a label ending with a hyphen", "user@bad-.example"],
+    ["an underscore in the domain", "user@bad_name.example"],
+    ["surrounding spaces", " user@example.test "],
+    ["a space inside", "us er@example.test"],
+    ["a trailing newline", "user@example.test\n"],
+    ["a header injection", "user@example.test\r\nBcc: other@example.test"],
+    ["a newline in the local part", "user\n@example.test"],
+    ["a NUL character", "user\0@example.test"],
+    ["a display name", "User <user@example.test>"],
+    ["a quoted local part", '"user"@example.test'],
+    ["a comma-separated list", "a@example.test,b"],
+    ["a Unicode local part", "usér@example.test"],
+    ["a Unicode domain", "user@exämple.test"],
+    ["a bracketed IP address", "user@[127.0.0.1]"],
+  ])("rejects %s", (_, address) => {
+    expect(isMailboxAddress(address)).toBe(false);
+    expect(() => buildMime(message({ to: [address] }))).toThrow(RangeError);
   });
 });
