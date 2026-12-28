@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { type ServerAnalytics, tokenIdentity } from "./analytics-server";
 import { decryptRefreshToken, encryptRefreshToken } from "./crypto";
 import { cookieHeader, readCookie, redirectResponse, sameOrigin } from "./http";
+import { reportFailure } from "./report-error";
 import {
   AuthUnavailableError,
   type Session,
@@ -81,8 +82,8 @@ export function readSession(request: Request, key: string): Session | null {
       refreshToken: data.refreshToken,
       expiresAt: data.expiresAt,
     };
-  } catch {
-    console.error("[ERROR] auth_session_failed");
+  } catch (error) {
+    reportFailure("auth_session_failed", error);
     return null;
   }
 }
@@ -144,8 +145,8 @@ export function createAuthHandlers(config: {
   async function rejected(session: Session): Promise<boolean> {
     try {
       return !(await config.auth.getUser(session.accessToken));
-    } catch {
-      console.error("[ERROR] auth_refresh_user_check_failed");
+    } catch (error) {
+      reportFailure("auth_refresh_user_check_failed", error);
       return false;
     }
   }
@@ -183,8 +184,8 @@ export function createAuthHandlers(config: {
           cookieHeader(stateCookie, envelope, config.origin, 600),
         );
         return response;
-      } catch {
-        console.error("[ERROR] auth_signin_failed");
+      } catch (error) {
+        reportFailure("auth_signin_failed", error);
         return failure();
       }
     },
@@ -226,8 +227,8 @@ export function createAuthHandlers(config: {
         );
         await recordSignIn(request, user);
         return response;
-      } catch {
-        console.error("[ERROR] auth_callback_failed");
+      } catch (error) {
+        reportFailure("auth_callback_failed", error);
         return clearState(failure());
       }
     },
@@ -244,7 +245,7 @@ export function createAuthHandlers(config: {
         );
         return response;
       } catch (error) {
-        console.error("[ERROR] auth_refresh_failed");
+        reportFailure("auth_refresh_failed", error);
         if (error instanceof AuthUnavailableError) return unavailable();
         const response = failure();
         response.headers.append(

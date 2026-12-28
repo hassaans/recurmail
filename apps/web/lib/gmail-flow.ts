@@ -12,6 +12,7 @@ import {
 import { decryptRefreshToken, encryptRefreshToken } from "./crypto";
 import type { GoogleProvider, GrantedAccount } from "./google";
 import { cookieHeader, readCookie, redirectResponse, sameOrigin } from "./http";
+import { reportFailure } from "./report-error";
 import type { SignedInUser } from "./supabase-auth";
 
 export interface Identity {
@@ -21,6 +22,42 @@ export interface Identity {
 export type Authenticate = (request: Request) => Promise<Identity | null>;
 const stateCookie = "rm_gmail_state";
 const stateLifetime = 600_000;
+const noticeCookie = "rm_gmail_notice";
+const noticeLifetime = 60_000;
+
+// Kept apart from the OAuth state and the stored tokens, which are bound to
+// the bare user id, so none of the three can stand in for another.
+const noticeOwner = (userId: string) => `gmail-notice:${userId}`;
+
+/**
+ * The address a redirect to `/dashboard?gmail=<status>` acted on. It travels in
+ * an encrypted cookie because URLs end up in server logs. Null when the cookie
+ * is missing, expired, altered, another user's or about another outcome: the
+ * notice then uses its wording without an address, so none of these is a fault.
+ */
+export function readGmailNotice(
+  request: Request,
+  key: string,
+  userId: string,
+  status: string,
+  now = Date.now(),
+): string | null {
+  const envelope = readCookie(request, noticeCookie);
+  if (!envelope) return null;
+  try {
+    const saved = JSON.parse(
+      decryptRefreshToken(envelope, key, noticeOwner(userId)),
+    );
+    return saved.status === status &&
+      typeof saved.email === "string" &&
+      Number.isFinite(saved.expiresAt) &&
+      saved.expiresAt > now
+      ? saved.email
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 export function createGmailHandlers(config: {
   origin: string;
@@ -35,13 +72,41 @@ export function createGmailHandlers(config: {
   const callbackUri = `${config.origin}/api/gmail/callback`;
   const track: ServerAnalytics["track"] = async (request, event, input) =>
     config.analytics?.track(request, event, input);
-  const result = (status: string, email?: string) =>
-    redirectResponse(
+  // Without an account to name, a cookie left by an earlier redirect is dropped.
+  function result(
+    request: Request,
+    status: string,
+    account?: { userId: string; email: string },
+  ): Response {
+    const response = redirectResponse(
       config.origin,
-      `/dashboard?gmail=${status}${
-        email ? `&email=${encodeURIComponent(email)}` : ""
-      }`,
+      `/dashboard?gmail=${status}`,
     );
+    if (account)
+      response.headers.append(
+        "Set-Cookie",
+        cookieHeader(
+          noticeCookie,
+          encryptRefreshToken(
+            JSON.stringify({
+              status,
+              email: account.email,
+              expiresAt: now() + noticeLifetime,
+            }),
+            config.key,
+            noticeOwner(account.userId),
+          ),
+          config.origin,
+          noticeLifetime / 1000,
+        ),
+      );
+    else if (readCookie(request, noticeCookie) !== null)
+      response.headers.append(
+        "Set-Cookie",
+        cookieHeader(noticeCookie, "", config.origin, 0),
+      );
+    return response;
+  }
   const signIn = () =>
     redirectResponse(config.origin, "/dashboard?auth=required");
   const forbidden = () =>
@@ -86,7 +151,7 @@ export function createGmailHandlers(config: {
           ? connections.find((connection) => connection.id === connectionId)
           : undefined;
         if (!reconnecting && connections.length >= MAX_GMAIL_CONNECTIONS)
-          return result("limit");
+          return result(request, "limit");
         await track(request, "gmail_connect_started", {
           userId: identity.user.id,
           userEmail: identity.user.email,
@@ -128,9 +193,9 @@ export function createGmailHandlers(config: {
           ),
         );
         return response;
-      } catch {
-        console.error("[ERROR] gmail_connect_failed");
-        return result("failed");
+      } catch (error) {
+        reportFailure("gmail_connect_failed", error);
+        return result(request, "failed");
       }
     },
     async callback(request: Request): Promise<Response> {
@@ -143,7 +208,7 @@ export function createGmailHandlers(config: {
         if (!identity) return clearState(signIn());
         user = identity.user;
         const envelope = readCookie(request, stateCookie);
-        if (!envelope) return clearState(result("failed"));
+        if (!envelope) return clearState(result(request, "failed"));
         // The envelope is bound to the signed-in user id through the cipher's
         // associated data, so another user's cookie cannot complete this flow.
         const saved = JSON.parse(
@@ -158,7 +223,7 @@ export function createGmailHandlers(config: {
           !Number.isFinite(saved.expiresAt) ||
           saved.expiresAt <= now()
         )
-          return clearState(result("failed"));
+          return clearState(result(request, "failed"));
         if (params.get("error")) {
           const denied = params.get("error") === "access_denied";
           await track(
@@ -170,10 +235,10 @@ export function createGmailHandlers(config: {
               properties: { reason: "google" },
             },
           );
-          return clearState(result(denied ? "denied" : "failed"));
+          return clearState(result(request, denied ? "denied" : "failed"));
         }
         const code = params.get("code");
-        if (!code) return clearState(result("failed"));
+        if (!code) return clearState(result(request, "failed"));
         granted = await config.google.exchangeCode(
           code,
           callbackUri,
@@ -204,7 +269,12 @@ export function createGmailHandlers(config: {
             reconnect: typeof saved.hint === "string",
           },
         });
-        return clearState(result("connected", granted.email));
+        return clearState(
+          result(request, "connected", {
+            userId: identity.user.id,
+            email: granted.email,
+          }),
+        );
       } catch (error) {
         // The account cap and an address already held by another of the
         // user's Google accounts are outcomes the user acts on, not faults.
@@ -212,7 +282,7 @@ export function createGmailHandlers(config: {
         if (error instanceof ConnectionLimitError) status = "limit";
         else if (error instanceof ConnectionAddressConflictError)
           status = "address_in_use";
-        if (status === "failed") console.error("[ERROR] gmail_callback_failed");
+        if (status === "failed") reportFailure("gmail_callback_failed", error);
         await track(request, "gmail_connect_failed", {
           userId: user?.id ?? null,
           userEmail: user?.email ?? null,
@@ -232,15 +302,18 @@ export function createGmailHandlers(config: {
           if (unused) {
             try {
               await config.google.revoke(refreshToken);
-            } catch {
-              console.error("[ERROR] gmail_compensating_revocation_failed");
+            } catch (error) {
+              reportFailure("gmail_compensating_revocation_failed", error);
             }
           }
         }
         return clearState(
           result(
+            request,
             status,
-            status === "address_in_use" ? granted?.email : undefined,
+            status === "address_in_use" && user && granted
+              ? { userId: user.id, email: granted.email }
+              : undefined,
           ),
         );
       }
@@ -252,12 +325,12 @@ export function createGmailHandlers(config: {
         if (!identity) return signIn();
         const userId = identity.user.id;
         const id = new URL(request.url).searchParams.get("id") ?? "";
-        if (!isConnectionId(id)) return result("disconnect_failed");
+        if (!isConnectionId(id)) return result(request, "disconnect_failed");
         // Pause first so a revocation outage cannot leave future sends active.
         await config.store.pauseSchedules(userId, id);
         const credential = await config.store.readCredential(userId, id);
         // Already gone: a repeated submit has nothing left to revoke.
-        if (!credential) return result("disconnected");
+        if (!credential) return result(request, "disconnected");
         const token = decryptRefreshToken(
           credential.encrypted_refresh_token,
           config.key,
@@ -282,11 +355,16 @@ export function createGmailHandlers(config: {
           userId,
           userEmail: identity.user.email,
         });
-        return clearState(result("disconnected", credential.google_email));
-      } catch {
-        console.error("[ERROR] gmail_disconnect_failed");
+        return clearState(
+          result(request, "disconnected", {
+            userId,
+            email: credential.google_email,
+          }),
+        );
+      } catch (error) {
+        reportFailure("gmail_disconnect_failed", error);
         // Retain the encrypted credential until revocation succeeds, allowing retry.
-        return result("disconnect_failed");
+        return result(request, "disconnect_failed");
       }
     },
   };

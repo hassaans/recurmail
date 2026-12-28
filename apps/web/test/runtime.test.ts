@@ -372,6 +372,19 @@ describe("dashboard runtime uses validated identity and safe persistence", () =>
           method: "POST",
           headers: { Origin: config.origin, Cookie: session },
         });
+      // The dashboard page reads the address back through the runtime.
+      const noticeEmail = (response: Response, status: string) =>
+        configuredRuntime()?.gmailNoticeEmail(
+          request(
+            cookiePair(
+              response.headers
+                .getSetCookie()
+                .find((value) => value.startsWith("rm_gmail_notice=")),
+            ),
+          ),
+          "owner",
+          status,
+        );
       const connect = await runRoute("connect", post("/api/gmail/connect"));
       const googleUrl = new URL(connect.headers.get("location") ?? "");
       const callback = new URL(
@@ -391,8 +404,9 @@ describe("dashboard runtime uses validated identity and safe persistence", () =>
         }),
       );
       expect(connected.headers.get("location")).toBe(
-        `${config.origin}/dashboard?gmail=connected&email=owner%40gmail.com`,
+        `${config.origin}/dashboard?gmail=connected`,
       );
+      expect(noticeEmail(connected, "connected")).toBe("owner@gmail.com");
       expect(rows).toHaveLength(1);
       expect(
         decryptRefreshToken(
@@ -411,8 +425,9 @@ describe("dashboard runtime uses validated identity and safe persistence", () =>
         post(`/api/gmail/disconnect?id=${connectionId}`),
       );
       expect(disconnected.headers.get("location")).toBe(
-        `${config.origin}/dashboard?gmail=disconnected&email=owner%40gmail.com`,
+        `${config.origin}/dashboard?gmail=disconnected`,
       );
+      expect(noticeEmail(disconnected, "disconnected")).toBe("owner@gmail.com");
       expect(rows).toEqual([]);
       expect(schedules).toEqual([
         {

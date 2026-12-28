@@ -5,7 +5,10 @@ import {
 } from "../../../packages/core/src/index";
 import type { PublicConnection } from "../lib/connections";
 import type { Identity } from "../lib/gmail-flow";
-import { createScheduleStore } from "../lib/schedule-store";
+import {
+  createScheduleStore,
+  ScheduleStorageError,
+} from "../lib/schedule-store";
 import type { SendHistoryRow } from "../lib/schedules";
 import {
   createScheduleHandlers,
@@ -980,6 +983,26 @@ describe("US-005 schedule HTTP handlers with injected persistence", () => {
     logged.mockRestore();
     expect(response.status).toBe(500);
     expect(f.rows).toEqual([]);
+  });
+
+  it.each([
+    [
+      new ScheduleStorageError(503),
+      '{"operation":"list","category":"storage","upstream_status":503}',
+    ],
+    [
+      new Error("fake-secret for owner@gmail.com"),
+      '{"operation":"list","category":"unexpected"}',
+    ],
+  ])("logs %s by operation and category only", async (error, details) => {
+    const f = fixture();
+    f.store.list.mockRejectedValue(error);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await f.handlers.list(request("/api/schedules", "GET"));
+    const calls = [...logged.mock.calls];
+    logged.mockRestore();
+    expect(response.status).toBe(500);
+    expect(calls).toEqual([["[ERROR] schedule_request_failed", details]]);
   });
 
   it("edits a schedule stored before the DTSTART rule unless its rule changes", async () => {

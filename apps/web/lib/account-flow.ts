@@ -6,6 +6,7 @@ import { decryptRefreshToken } from "./crypto";
 import type { Authenticate } from "./gmail-flow";
 import type { GoogleProvider } from "./google";
 import { cookieHeader, redirectResponse, sameOrigin } from "./http";
+import { reportFailure } from "./report-error";
 import type { SupabaseAdmin } from "./supabase-auth";
 
 export function createAccountHandler(config: {
@@ -22,8 +23,8 @@ export function createAccountHandler(config: {
       status: 403,
       headers: { "Cache-Control": "no-store" },
     });
-  const failed = (event: string) => {
-    console.error(`[ERROR] ${event}`);
+  const failed = (event: string, error: unknown) => {
+    reportFailure(event, error);
     return redirectResponse(config.origin, "/settings?delete=failed");
   };
   return async function deleteAccount(request: Request): Promise<Response> {
@@ -59,16 +60,16 @@ export function createAccountHandler(config: {
         [];
       try {
         accounts = await config.store.readGoogleAccounts(userId);
-      } catch {
-        console.error("[ERROR] account_connections_read_failed");
+      } catch (error) {
+        reportFailure("account_connections_read_failed", error);
       }
       // Pause first, as disconnect does. If the deletion below fails, the
       // account survives with revoked tokens and must not keep sending.
       try {
         for (const account of accounts)
           await config.store.pauseSchedules(userId, account.id);
-      } catch {
-        return failed("account_schedule_pause_failed");
+      } catch (error) {
+        return failed("account_schedule_pause_failed", error);
       }
       // Every connected account gets its token revoked, unless another user
       // connected the same Google account and still depends on the grant. One
@@ -93,14 +94,14 @@ export function createAccountHandler(config: {
                 userId,
               ),
             );
-        } catch {
-          console.error("[ERROR] account_google_revocation_failed");
+        } catch (error) {
+          reportFailure("account_google_revocation_failed", error);
         }
       }
       try {
         await config.admin.deleteUser(userId);
-      } catch {
-        return failed("account_user_delete_failed");
+      } catch (error) {
+        return failed("account_user_delete_failed", error);
       }
       // Deleting the user does not delete their analytics events: the foreign
       // key is `on delete set null` (0012_analytics.sql), so past events lose
@@ -115,8 +116,8 @@ export function createAccountHandler(config: {
         cookieHeader(SESSION_COOKIE, "", config.origin, 0),
       );
       return response;
-    } catch {
-      return failed("account_delete_failed");
+    } catch (error) {
+      return failed("account_delete_failed", error);
     }
   };
 }

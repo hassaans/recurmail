@@ -1,4 +1,5 @@
 import "server-only";
+import { reportFailure } from "./report-error";
 
 export const MAX_GMAIL_CONNECTIONS = 10;
 export const PUBLIC_CONNECTION_COLUMNS =
@@ -130,8 +131,8 @@ export async function mayRevokeGrant(
 ): Promise<boolean> {
   try {
     return !(await isStoredElsewhere());
-  } catch {
-    console.error("[ERROR] google_shared_account_lookup_failed");
+  } catch (error) {
+    reportFailure("google_shared_account_lookup_failed", error);
     return false;
   }
 }

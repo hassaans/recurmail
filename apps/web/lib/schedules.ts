@@ -10,6 +10,7 @@ import type { ServerAnalytics } from "./analytics-server";
 import { isConnectionId, type PublicConnection } from "./connections";
 import type { Authenticate, Identity } from "./gmail-flow";
 import { sameOrigin } from "./http";
+import { reportFailure } from "./report-error";
 import { sanitizeScheduleHtml } from "./sanitize";
 import { isFinishedSchedule } from "./schedule-finished";
 import { ScheduleStorageError } from "./schedule-store";
@@ -373,18 +374,14 @@ export function createScheduleHandlers(config: {
         );
       // Do not log payloads, IDs, tokens or provider diagnostics. Unexpected failures
       // are observable and returned as failures, never converted to empty results.
-      console.error(
-        JSON.stringify({
-          level: "error",
-          event: "schedule_request_failed",
-          operation,
-          category:
-            error instanceof ScheduleStorageError ? "storage" : "unexpected",
-          ...(error instanceof ScheduleStorageError
-            ? { upstream_status: error.status }
-            : {}),
-        }),
-      );
+      reportFailure("schedule_request_failed", error, {
+        operation,
+        category:
+          error instanceof ScheduleStorageError ? "storage" : "unexpected",
+        ...(error instanceof ScheduleStorageError
+          ? { upstream_status: error.status }
+          : {}),
+      });
       return scheduleJson(
         {
           error: { code: "internal_error", message: "Schedule request failed" },

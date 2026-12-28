@@ -328,9 +328,7 @@ test("signed-in Connect Gmail exchanges PKCE, encrypts the row, then Disconnect 
   await page
     .getByRole("button", { name: "Connect Gmail", exact: true })
     .click();
-  await expect(page).toHaveURL(
-    `${appOrigin}/dashboard?gmail=connected&email=${encodeURIComponent(scenario.owner.email)}`,
-  );
+  await expect(page).toHaveURL(`${appOrigin}/dashboard?gmail=connected`);
   await expect(
     page.getByRole("status").filter({ hasText: "Connected " }),
   ).toContainText(`Connected ${scenario.owner.email}.`);
@@ -409,9 +407,7 @@ test("signed-in Connect Gmail exchanges PKCE, encrypts the row, then Disconnect 
   await confirmDisconnect
     .getByRole("button", { name: "Disconnect", exact: true })
     .click();
-  await expect(page).toHaveURL(
-    `${appOrigin}/dashboard?gmail=disconnected&email=${encodeURIComponent(scenario.owner.email)}`,
-  );
+  await expect(page).toHaveURL(`${appOrigin}/dashboard?gmail=disconnected`);
   await expect(
     page.getByRole("status").filter({ hasText: "Disconnected " }),
   ).toContainText(
@@ -440,12 +436,11 @@ test("signed-in Connect Gmail exchanges PKCE, encrypts the row, then Disconnect 
   expect(codes).toHaveLength(2);
   await expect.poll(serverLog).toContain("/api/gmail/disconnect");
   const logs = await serverLog();
-  // The percent-encoded address does reach the log today; the next test
-  // records that defect.
   for (const secret of [
     ...secrets,
     ...codes,
     scenario.owner.email,
+    encodeURIComponent(scenario.owner.email),
     "fake-google-secret",
     testEncryptionKey,
   ])
@@ -468,21 +463,27 @@ test("the server log never holds the owner's address, raw or percent-encoded", a
   await expect(
     page.getByRole("status").filter({ hasText: "Connected " }),
   ).toContainText(`Connected ${email}.`);
+  // Retry the click until the confirmation dialog opens so a click before
+  // hydration is not lost.
+  const confirmDisconnect = page.getByRole("dialog", {
+    name: `Disconnect ${email}?`,
+  });
+  await expect(async () => {
+    await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await expect(confirmDisconnect).toBeVisible({ timeout: 1000 });
+  }).toPass();
+  await confirmDisconnect
+    .getByRole("button", { name: "Disconnect", exact: true })
+    .click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Disconnected " }),
+  ).toContainText(`Disconnected ${email}.`);
   // The log is written in request order, so once a later request shows up in
-  // it, the landing page above has been logged too.
+  // it, the landing pages above have been logged too.
   await page.goto(`/dashboard?after=${scenario.id}`);
   await expect.poll(serverLog).toContain(`after=${scenario.id}`);
   const logs = await serverLog();
   expect(logs).not.toContain(email);
-  // KNOWN DEFECT (audit E2E-03): connecting and disconnecting Gmail redirect
-  // to /dashboard?gmail=...&email=<encoded address> (lib/gmail-flow.ts), and
-  // `next dev` logs the whole query string. Anything else that records URLs
-  // would hold the address as well. The fix is to take the address out of
-  // the query string, in a follow-up once PR #46 has merged.
-  // Only the line below may fail: a failure above still fails the test, and
-  // when the fix lands this reports "expected to fail, but passed", which is
-  // the cue to delete this call.
-  test.fail(true, "the dashboard query string carries the encoded address");
   expect(logs).not.toContain(encodeURIComponent(email));
 });
 

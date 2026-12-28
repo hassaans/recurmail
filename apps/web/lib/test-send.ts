@@ -9,6 +9,7 @@ import {
   GoogleTokenError,
 } from "./google";
 import { sameOrigin } from "./http";
+import { reportFailure } from "./report-error";
 import {
   normalizeMessageContent,
   objectInput,
@@ -244,8 +245,8 @@ async function releaseQuietly(
 ): Promise<void> {
   try {
     await store.release(userId, id);
-  } catch {
-    console.error("[ERROR] test_send_release_failed");
+  } catch (error) {
+    reportFailure("test_send_release_failed", error);
   }
 }
 
@@ -261,8 +262,8 @@ async function markReconnectNeededQuietly(
 ): Promise<void> {
   try {
     await store.markReconnectNeeded(userId, connectionId);
-  } catch {
-    console.error("[ERROR] test_send_reconnect_mark_failed");
+  } catch (error) {
+    reportFailure("test_send_reconnect_mark_failed", error);
   }
 }
 
@@ -378,7 +379,7 @@ export function createTestSendHandler(config: {
           await config.google.sendMessage(accessToken, raw);
         } catch (error) {
           if (error instanceof GmailSendError) {
-            console.error("[ERROR] test_send_gmail_failed");
+            reportFailure("test_send_gmail_failed", error);
             await outcome(false, "gmail_send_failed");
             return failure(
               502,
@@ -398,7 +399,7 @@ export function createTestSendHandler(config: {
     } catch (error) {
       if (error instanceof RequestError)
         return failure(error.status, error.code, error.message);
-      console.error("[ERROR] test_send_failed");
+      reportFailure("test_send_failed", error);
       await outcome(false, "internal_error");
       return failure(500, "internal_error", "Could not send the test email");
     }

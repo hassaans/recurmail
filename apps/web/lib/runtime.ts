@@ -8,9 +8,14 @@ import {
 import { createAnalyticsStore } from "./analytics-store";
 import { createAuthHandlers, readSession } from "./auth-flow";
 import { createConnectionStore, type PublicConnection } from "./connections";
-import { type Authenticate, createGmailHandlers } from "./gmail-flow";
+import {
+  type Authenticate,
+  createGmailHandlers,
+  readGmailNotice,
+} from "./gmail-flow";
 import { createGoogleProvider } from "./google";
 import { createGoogleSignIn } from "./google-signin";
+import { reportFailure } from "./report-error";
 import { createScheduleStore } from "./schedule-store";
 import { createScheduleHandlers, scheduleJson } from "./schedules";
 import {
@@ -139,6 +144,9 @@ export function createRuntime(config: RuntimeConfig) {
       identity: (request) =>
         tokenIdentity(readSession(request, config.key)?.accessToken),
     }),
+    /** The address the last Gmail redirect acted on, for the notice about it. */
+    gmailNoticeEmail: (request: Request, userId: string, status: string) =>
+      readGmailNotice(request, config.key, userId, status),
     async dashboard(request: Request): Promise<DashboardState> {
       try {
         const session = readSession(request, config.key);
@@ -151,8 +159,8 @@ export function createRuntime(config: RuntimeConfig) {
           identity.accessToken,
         );
         return { kind: "signed_in", user: identity.user, connections };
-      } catch {
-        console.error("[ERROR] runtime_dashboard_failed");
+      } catch (error) {
+        reportFailure("runtime_dashboard_failed", error);
         return { kind: "unavailable" };
       }
     },
@@ -267,8 +275,8 @@ export function configuredRuntime(): ReturnType<typeof createRuntime> | null {
       testOAuthOrigin: setting("RECURMAIL_TEST_OAUTH_ORIGIN"),
       testGmailOrigin: setting("RECURMAIL_TEST_GMAIL_ORIGIN"),
     });
-  } catch {
-    console.error("[ERROR] runtime_configuration_failed");
+  } catch (error) {
+    reportFailure("runtime_configuration_failed", error);
     return null;
   }
 }

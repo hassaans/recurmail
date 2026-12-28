@@ -403,9 +403,7 @@ test.describe("disconnect", () => {
     await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
     await expect(dialog.getByRole("alert")).toHaveCount(0);
     release();
-    await expect(page).toHaveURL(
-      `${appOrigin}/dashboard?gmail=disconnected&email=${encodeURIComponent(scenario.owner.email)}`,
-    );
+    await expect(page).toHaveURL(`${appOrigin}/dashboard?gmail=disconnected`);
     await expect(
       status(page, `Disconnected ${scenario.owner.email}.`),
     ).toContainText("Its schedules are paused.");
