@@ -32,6 +32,8 @@ jobs:
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile --store-dir "$HOME/Library/Caches/pnpm-store"
+      - name: Reject high and critical dependency advisories
+        run: pnpm audit --audit-level=high
       - run: pnpm typecheck
       - name: Typecheck the browser tests
         run: pnpm exec tsc -p e2e/tsconfig.json --noEmit
@@ -113,8 +115,8 @@ jobs:
           version: 2.120.0
       - name: Clean any leftover Supabase containers
         run: supabase stop --no-backup || true
-      - name: Start Supabase database and API
-        run: supabase start -x gotrue,realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+      - name: Start Supabase database, Auth and API
+        run: supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
       - name: Verify local secret key works in apikey header only
         shell: bash
         run: |
@@ -156,6 +158,18 @@ jobs:
           done
       - name: Verify concurrent sender claims
         run: bash supabase/tests/sender-concurrency.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # The store contract tests need module.registerHooks, added in 22.15.
+          node-version: ^22.15.0
+      - name: Check the stores against the real database and API
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Written by the "Verify local secret key" step.
+          source "$RUNNER_TEMP/supabase-status.env"
+          SUPABASE_URL="$API_URL" SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" SUPABASE_SECRET_KEY="$SECRET_KEY" \
+            node supabase/tests/store-contract.mjs
       - name: Set up Deno
         uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
@@ -164,7 +178,10 @@ jobs:
         run: deno check --node-modules-dir=none --lock=supabase/functions/deno.lock --import-map=supabase/functions/import_map.json supabase/functions/send-due/index.ts supabase/functions/send-due/*_test.ts
       - name: Run sender Edge Function tests
         run: deno test --node-modules-dir=none --lock=supabase/functions/deno.lock --allow-env --allow-read --allow-net --allow-run --import-map=supabase/functions/import_map.json supabase/functions/send-due
-      - name: Stop Supabase database and API
+      - name: Smoke test the core package under Deno
+        # This job installs no packages, so Deno must fetch them itself.
+        run: deno run --no-lock --node-modules-dir=none packages/core/test/runtime-smoke.ts
+      - name: Stop Supabase database, Auth and API
         if: always()
         run: supabase stop --no-backup || true
 
