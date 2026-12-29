@@ -1237,7 +1237,7 @@ Deno.test("Resend 2xx marks a reconnect notice sent and escapes its HTML link", 
     );
     equal(
       server.requests[0].body.subject,
-      "Reconnect Gmail to keep your RecurMail schedules running",
+      "Reconnect Gmail, then resume your RecurMail schedules",
       "subject",
     );
     assert(
