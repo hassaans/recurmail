@@ -32,3 +32,14 @@ export function redirectResponse(origin: string, path: string): Response {
 export function sameOrigin(request: Request, origin: string): boolean {
   return request.headers.get("origin") === origin;
 }
+
+/** The answer to a form post that fails `sameOrigin`. */
+export function forbiddenOrigin(): Response {
+  return new Response("Request origin is not allowed", {
+    status: 403,
+    headers: { "Cache-Control": "no-store" },
+  });
+}
+
+export const isUuid = (value: string): boolean =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);

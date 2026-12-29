@@ -8,7 +8,8 @@ import {
   type GoogleProvider,
   GoogleTokenError,
 } from "./google";
-import { sameOrigin } from "./http";
+import { isUuid, sameOrigin } from "./http";
+import { createPostgrest } from "./postgrest";
 import { reportFailure } from "./report-error";
 import {
   normalizeMessageContent,
@@ -20,7 +21,6 @@ import { TEST_SEND_LIMIT, TEST_SEND_WINDOW_MS } from "./test-send-limit";
 
 export { TEST_SEND_LIMIT, TEST_SEND_WINDOW_MS };
 export const TEST_SUBJECT_PREFIX = "[Test] ";
-const STORE_TIMEOUT_MS = 10_000;
 
 /** The Gmail account a test is sent from. Only the handler ever sees the token. */
 export interface TestSender {
@@ -73,34 +73,29 @@ export class TestSendStorageError extends Error {
   }
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** Service-role PostgREST access for the tables the test route touches. */
 export function createTestSendStore(config: {
   url: string;
   secretKey: string;
   fetcher?: typeof fetch;
 }): TestSendStore {
-  const fetcher = config.fetcher ?? fetch;
+  const send = createPostgrest({
+    url: config.url,
+    apiKey: config.secretKey,
+    fetcher: config.fetcher,
+  });
   async function request(
     path: string,
     params: Record<string, string>,
     method: "GET" | "POST" | "DELETE",
     operation: string,
-    body?: unknown,
+    body?: object,
   ): Promise<Response> {
-    const url = new URL(`/rest/v1/${path}`, config.url);
-    url.search = new URLSearchParams(params).toString();
-    const response = await fetcher(url.toString(), {
+    const response = await send(path, {
       method,
-      headers: {
-        apikey: config.secretKey,
-        "Content-Type": "application/json",
-        ...(method === "DELETE" ? { Prefer: "return=minimal" } : {}),
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      cache: "no-store",
-      signal: AbortSignal.timeout(STORE_TIMEOUT_MS),
+      params,
+      body,
+      ...(method === "DELETE" ? { prefer: "return=minimal" } : {}),
     });
     if (!response.ok) throw new TestSendStorageError(operation);
     return response;
@@ -201,7 +196,7 @@ export async function resolveTestSender(
   connectionId: string | undefined,
   store: TestSendStore,
 ): Promise<TestSender | null> {
-  if (connectionId !== undefined && !UUID.test(connectionId)) return null;
+  if (connectionId !== undefined && !isUuid(connectionId)) return null;
   return store.findConnection(userId, connectionId);
 }
 

@@ -1,5 +1,9 @@
 import "server-only";
-import { GOOGLE_OAUTH_TIMEOUT_MS, readGoogleJson } from "./google";
+import {
+  exchangeGoogleCode,
+  GOOGLE_TOKEN_ORIGIN,
+  testOrigin,
+} from "./google-oauth";
 
 export interface GoogleSignIn {
   authorizationUrl(input: {
@@ -22,22 +26,9 @@ export function createGoogleSignIn(config: {
   fetcher?: typeof fetch;
 }): GoogleSignIn {
   const fetcher = config.fetcher ?? fetch;
-  let tokenEndpoint = "https://oauth2.googleapis.com/token";
-  if (config.testOAuthOrigin && process.env.NODE_ENV !== "production") {
-    let endpoint: URL;
-    try {
-      endpoint = new URL(config.testOAuthOrigin);
-    } catch {
-      throw new Error("Test OAuth endpoint must be a loopback origin");
-    }
-    if (
-      endpoint.protocol !== "http:" ||
-      !["127.0.0.1", "[::1]"].includes(endpoint.hostname) ||
-      endpoint.origin !== config.testOAuthOrigin
-    )
-      throw new Error("Test OAuth endpoint must be a loopback origin");
-    tokenEndpoint = `${endpoint.origin}/token`;
-  }
+  const tokenOrigin =
+    testOrigin(config.testOAuthOrigin, "Test OAuth endpoint") ??
+    GOOGLE_TOKEN_ORIGIN;
   return {
     authorizationUrl({ redirectUri, state, challenge, nonceHash }) {
       const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
@@ -54,22 +45,13 @@ export function createGoogleSignIn(config: {
       return url.toString();
     },
     async exchangeCode(code, redirectUri, verifier) {
-      const response = await fetcher(tokenEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          code,
-          code_verifier: verifier,
-          client_id: config.clientId,
-          client_secret: config.clientSecret,
-          redirect_uri: redirectUri,
-          grant_type: "authorization_code",
-        }),
-        cache: "no-store",
-        signal: AbortSignal.timeout(GOOGLE_OAUTH_TIMEOUT_MS),
-      });
-      const body = await readGoogleJson(response);
-      if (!response.ok || typeof body.id_token !== "string" || !body.id_token)
+      const body = await exchangeGoogleCode(
+        { ...config, fetcher, tokenOrigin },
+        code,
+        redirectUri,
+        verifier,
+      );
+      if (typeof body?.id_token !== "string" || !body.id_token)
         throw new Error("Google sign-in failed");
       return body.id_token;
     },
