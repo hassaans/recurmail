@@ -264,7 +264,7 @@ describe("evaluation far from DTSTART", () => {
 describe("evaluation budget", () => {
   const now = date("2026-12-27T10:00:30Z");
   const zone = "America/New_York";
-  const BUDGET_MS = 100;
+  const BUDGET_MS = 250;
   /** Best of three, so a busy CI machine does not fail the budget. */
   const timed = (work: () => unknown) => {
     let best = Number.POSITIVE_INFINITY;

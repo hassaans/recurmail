@@ -342,6 +342,58 @@ describe("server Supabase sign-in HTTP flow", () => {
     expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
   });
 
+  it("returns to a safe internal returnTo path after refreshing", async () => {
+    const f = fixture();
+    const cookie = sessionCookie(
+      {
+        accessToken: "fake-access",
+        refreshToken: "fake-refresh",
+        expiresAt: 0,
+      },
+      key,
+      origin,
+    ).split(";")[0];
+    const response = await f.handlers.refresh(
+      request(
+        `/auth/refresh?returnTo=${encodeURIComponent("/schedules/123?tab=history")}`,
+        cookie,
+      ),
+    );
+    expect(response.headers.get("location")).toBe(
+      `${origin}/schedules/123?tab=history`,
+    );
+  });
+
+  it.each([
+    "https://evil.test/steal",
+    "//evil.test/steal",
+    "/\\evil.test/steal",
+    "/.//evil.test/steal",
+    "/auth/refresh",
+    "/auth/signout",
+  ])(
+    "falls back to /dashboard for unsafe or auth returnTo %s",
+    async (returnTo) => {
+      const f = fixture();
+      const cookie = sessionCookie(
+        {
+          accessToken: "fake-access",
+          refreshToken: "fake-refresh",
+          expiresAt: 0,
+        },
+        key,
+        origin,
+      ).split(";")[0];
+      const response = await f.handlers.refresh(
+        request(
+          `/auth/refresh?returnTo=${encodeURIComponent(returnTo)}`,
+          cookie,
+        ),
+      );
+      expect(response.headers.get("location")).toBe(`${origin}/dashboard`);
+    },
+  );
+
   it("signs out from a same-origin post by clearing the session and landing on the homepage", async () => {
     const f = fixture();
     const cookie = sessionCookie(

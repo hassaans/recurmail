@@ -1,31 +1,17 @@
 import "server-only";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { safeReturnTo } from "./http";
 import { configuredRuntime } from "./runtime";
 
-/** Resolves `returnTo` against a host that cannot exist, to catch other hosts. */
+/** Resolves relative page requests against a host that cannot exist. */
 const INTERNAL_ORIGIN = "http://page.internal";
 
-/**
- * The path and query of a page on this site, or null for anything a browser
- * could read as another site: absolute URLs, `//host`, `/\host`, `/.//host`.
- */
-export function safeReturnTo(returnTo: string): string | null {
-  if (!returnTo.startsWith("/")) return null;
-  try {
-    const url = new URL(returnTo, INTERNAL_ORIGIN);
-    if (url.origin !== INTERNAL_ORIGIN || url.pathname.startsWith("//"))
-      return null;
-    return `${url.pathname}${url.search}`;
-  } catch {
-    return null;
-  }
-}
+export { safeReturnTo };
 
 /**
- * Sends an expired session to be renewed. The refresh route does not read
- * `returnTo` yet and always lands on the dashboard. When it does, it must
- * check the value again, because anyone can write that URL.
+ * Sends an expired session to be renewed and back to `returnTo` when safe.
+ * `/auth/refresh` validates `returnTo` again because anyone can write that URL.
  */
 export function redirectToRefresh(returnTo?: string): never {
   const path = returnTo === undefined ? null : safeReturnTo(returnTo);
