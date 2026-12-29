@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import styles from "./DashboardNotices.module.css";
+import { DismissIcon, StatusIcon, SUCCESS_DISMISS_MS } from "./Toast";
 
 export type DashboardNotice = {
   tone: "success" | "warn";
@@ -12,13 +13,19 @@ type DashboardNoticesProps = {
   notices: DashboardNotice[];
 };
 
-const successDismissMs = 6000;
-
 // Page-load notices such as "Schedule saved." or "Gmail is connected." They
 // share the action toasts' look and behaviour: a success notice goes away on
 // its own after a few seconds, a warning stays until closed, and the status
 // region leaves the DOM once nothing is left to show.
-export default function DashboardNotices({ notices }: DashboardNoticesProps) {
+//
+// They describe the page load, so the first set is kept. Pausing or deleting a
+// schedule refreshes the page's data, and by then a notice can come back
+// worded differently (the cookie naming the Gmail account lasts a minute),
+// which would bring a dismissed notice back.
+export default function DashboardNotices({
+  notices: loaded,
+}: DashboardNoticesProps) {
+  const [notices] = useState(loaded);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const successTexts = notices
     .filter((notice) => notice.tone === "success")
@@ -30,7 +37,7 @@ export default function DashboardNotices({ notices }: DashboardNoticesProps) {
     const texts = successKey.split("\n");
     const timer = setTimeout(
       () => setDismissed((current) => [...current, ...texts]),
-      successDismissMs,
+      SUCCESS_DISMISS_MS,
     );
     return () => clearTimeout(timer);
   }, [successKey]);
@@ -45,26 +52,7 @@ export default function DashboardNotices({ notices }: DashboardNoticesProps) {
           key={notice.text}
         >
           <span className={styles.icon} aria-hidden="true">
-            {notice.tone === "success" ? (
-              <svg viewBox="0 0 20 20" fill="none" role="presentation">
-                <path
-                  d="m5 10.5 3.2 3.2L15 7"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            ) : (
-              <svg viewBox="0 0 20 20" fill="none" role="presentation">
-                <path
-                  d="M10 6v5M10 13.5v.5"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
-              </svg>
-            )}
+            <StatusIcon success={notice.tone === "success"} />
           </span>
           <p className={styles.text}>{notice.text}</p>
           <button
@@ -73,14 +61,7 @@ export default function DashboardNotices({ notices }: DashboardNoticesProps) {
             onClick={() => setDismissed((current) => [...current, notice.text])}
             aria-label="Dismiss"
           >
-            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path
-                d="m6 6 8 8M14 6l-8 8"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-              />
-            </svg>
+            <DismissIcon />
           </button>
         </div>
       ))}

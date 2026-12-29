@@ -22,7 +22,9 @@ export function SiteFooter({ variant }: SiteFooterProps) {
   return (
     <footer>
       <div className="wrap footer-content">
-        <p>© 2026 RecurMail · Recurring email for Gmail</p>
+        <p>
+          © {new Date().getFullYear()} RecurMail · Recurring email for Gmail
+        </p>
         <p>
           Gmail is a trademark of Google LLC. RecurMail is not affiliated with
           or endorsed by Google.

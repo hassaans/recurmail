@@ -1,4 +1,3 @@
-import styles from "../app/dashboard/page.module.css";
 import {
   MAX_GMAIL_CONNECTIONS,
   type PublicConnection,
@@ -7,6 +6,7 @@ import { countSchedules } from "../lib/schedule-state";
 import type { ScheduleSummary } from "../lib/schedule-summary";
 import ConfirmForm from "./ConfirmForm";
 import controls from "./controls.module.css";
+import styles from "./GmailAccounts.module.css";
 
 type GmailAccountsProps = {
   accounts: PublicConnection[];
