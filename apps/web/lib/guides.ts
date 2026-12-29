@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
+import { SITE_URL } from "./site";
 
-export const SITE_URL = "https://recurmail.com";
 export const GUIDES_LAST_MODIFIED = new Date("2026-12-22");
 
 export type GuideCategory = "Getting started" | "Comparisons" | "Templates";
@@ -27,7 +27,8 @@ export type GuideTemplate = {
 };
 
 export type GuideStep = {
-  name: string;
+  /** Steps without a name show as a plain numbered list. */
+  name?: string;
   text: string;
 };
 
@@ -57,35 +58,173 @@ export type GuideDefinition = GuideSummary & {
   metaDescription: string;
   h1: string;
   lead: string;
+  /** Breadcrumb text, when `shortTitle` is too long for it. */
+  breadcrumbTitle?: string;
+  /** The guide link in the site header. Defaults to the guides hub. */
+  headerLink?: "gmail" | "extension";
   quickFacts: string[];
+  /** Sections shown before the comparison, templates, and steps. */
+  introSections?: GuideSection[];
   comparison?: GuideComparison;
   templates?: GuideTemplate[];
   stepsHeading?: string;
   steps?: GuideStep[];
+  stepsNote?: string;
   sections: GuideSection[];
   faqs: GuideFaq[];
   ctaHeading: string;
   ctaBody: string;
+  /** Analytics label for the main button. Defaults to one built from the slug. */
+  ctaTrackLabel?: string;
+  ctaSecondary?: { text: string; trackLabel: string };
+  relatedHeading?: string;
   relatedSlugs: string[];
+  /** A guide linked in the sentence under the related cards. */
+  relatedLink?: { before: string; text: string; slug: string };
 };
 
-const EXISTING_GUIDE_SUMMARIES: GuideSummary[] = [
-  {
-    slug: "recurring-email-gmail",
-    category: "Getting started",
-    shortTitle: "How to send recurring email in Gmail",
-    shortDescription:
-      "See what Gmail Schedule send can do, where it stops, and how to repeat a message automatically.",
+export const RECURRING_EMAIL_GMAIL_GUIDE: GuideDefinition = {
+  slug: "recurring-email-gmail",
+  category: "Getting started",
+  eyebrow: "Gmail guide",
+  shortTitle: "How to send recurring email in Gmail",
+  shortDescription:
+    "See what Gmail Schedule send can do, where it stops, and how to repeat a message automatically.",
+  metaTitle: "How to Send Recurring Email in Gmail | RecurMail",
+  metaDescription:
+    "Learn what Gmail's Schedule send can do, where it falls short for repeat messages, and how to send recurring email from your Gmail account.",
+  h1: "How to send recurring email in Gmail",
+  lead: "Gmail can send a message later once. To repeat the same email weekly or monthly, use a recurring email tool that sends through your Gmail account.",
+  headerLink: "gmail",
+  quickFacts: [],
+  introSections: [
+    {
+      id: "schedule-send",
+      heading: "What Gmail Schedule send does",
+      paragraphs: [
+        "Gmail's Schedule send lets you choose a future date and time for one message. After it sends, that scheduled message is done. Gmail does not add a weekly or monthly repeat to it.",
+        "You can copy the message and schedule it again by hand, but that means setting every send separately. A recurring email service keeps one message and schedule together.",
+      ],
+    },
+  ],
+  stepsHeading: "Set up an email that repeats",
+  steps: [
+    { text: "Connect the Gmail account the email should come from." },
+    { text: "Add the recipients, subject, and message you want to send." },
+    { text: "Choose a repeat pattern, time, and time zone." },
+    { text: "Review the next send date and save the schedule." },
+  ],
+  stepsNote:
+    "RecurMail sends each message from your Gmail address, so it appears in Sent and replies come back to you. It requests permission to send email and cannot read your inbox, and adds zero branding to your emails.",
+  sections: [
+    {
+      id: "patterns",
+      heading: "Choose a schedule that fits the message",
+      paragraphs: [
+        "Use a monthly schedule for rent reminders or invoices, weekdays for a regular team update, or every other Friday for a timesheet. Set the time zone where the email should arrive.",
+        "You can review or pause a schedule when plans change. RecurMail keeps a send history so you can check when each message went out.",
+      ],
+    },
+  ],
+  faqs: [],
+  ctaHeading: "Try recurring Gmail emails free in under two minutes",
+  ctaBody:
+    "No browser extension, no paid tiers, zero branding in your emails, and Google-verified send-only access.",
+  ctaTrackLabel: "create_free_account_recurring_email_gmail",
+  ctaSecondary: {
+    text: "Read how RecurMail works",
+    trackLabel: "how_recurmail_works",
   },
-  {
+  relatedSlugs: [
+    "recurring-email-gmail-iphone-android",
+    "monthly-rent-reminder-email-gmail",
+    "free-boomerang-alternative-gmail",
+  ],
+  relatedLink: {
+    before: "Compare with a",
+    text: "Gmail recurring email extension alternative",
     slug: "gmail-recurring-email-extension-alternative",
-    category: "Comparisons",
-    shortTitle: "A recurring email extension alternative",
-    shortDescription:
-      "Compare browser extensions with a web app that sends from your Gmail account even when your devices are off.",
   },
-];
+};
 
+export const EXTENSION_ALTERNATIVE_GUIDE: GuideDefinition = {
+  slug: "gmail-recurring-email-extension-alternative",
+  category: "Comparisons",
+  eyebrow: "Gmail guide",
+  shortTitle: "A recurring email extension alternative",
+  shortDescription:
+    "Compare browser extensions with a web app that sends from your Gmail account even when your devices are off.",
+  breadcrumbTitle: "Extension alternative",
+  metaTitle: "Free Gmail Recurring Email Extension Alternative | RecurMail",
+  metaDescription:
+    "Compare a free Gmail recurring email extension alternative with browser add-ons, and learn what to check before connecting an account.",
+  h1: "A free alternative to Gmail recurring email extensions",
+  lead: "A browser extension can add repeat scheduling to the Gmail screen. A separate service can manage schedules outside the browser and send from your Gmail account—with no 3-email cap and zero branding in your emails.",
+  headerLink: "extension",
+  quickFacts: [],
+  sections: [
+    {
+      id: "compare",
+      heading: "What to compare before choosing",
+      paragraphs: [
+        "Check where schedules are stored, whether your computer must stay open, which Google permissions the tool requests, whether the free tier caps you at 3 recurring emails or appends a branding tagline, and how it handles time zones and failed sends. Those details affect how a schedule behaves after setup.",
+        "An extension works in the browser where you installed it. A service such as RecurMail runs scheduled sends on its servers, so your browser and phone can be off when an email is due.",
+      ],
+    },
+    {
+      id: "permissions",
+      heading: "Review Gmail permissions",
+      paragraphs: [
+        "Before connecting any tool, read the Google permissions screen. A service that only sends scheduled email should not need access to read your inbox, drafts, or contacts. You can remove an app's access later from your Google account settings.",
+      ],
+      note: "RecurMail requests permission to send email on your behalf. It cannot read your inbox, sent mail, drafts, or contacts. Scheduled messages appear in your Sent folder with zero promotional footer.",
+    },
+    {
+      id: "which",
+      heading: "Which option fits your workflow?",
+      paragraphs: [],
+      bullets: [
+        "Choose an extension if you want scheduling controls inside Gmail and are comfortable relying on a browser add-on.",
+        "Choose a separate service if schedules should keep running when your devices are off, if you want to avoid 3-email caps and promotional footers, or if you want to manage schedules from a phone.",
+        "Use Gmail Schedule send for a single message that should go out later once.",
+      ],
+    },
+  ],
+  faqs: [
+    {
+      question:
+        "Why use a web app instead of a Chrome extension for recurring Gmail emails?",
+      answer:
+        "A web app works on desktop, iPhone, and Android without injecting buttons into Gmail, keeps sending when your browser or laptop is off, and does not break when Gmail updates its UI.",
+    },
+    {
+      question: "Does RecurMail have a 3-email cap or add branding to emails?",
+      answer:
+        "No. RecurMail is free with no paid tiers, no 3-email free cap, and zero promotional branding or watermarks added to your outgoing emails.",
+    },
+  ],
+  ctaHeading: "Skip the extension — schedule recurring Gmail emails free",
+  ctaBody:
+    "Works in any desktop or phone browser, adds zero branding to your emails, and is open source under GNU AGPL-3.0.",
+  ctaTrackLabel: "create_free_account_extension_alternative",
+  ctaSecondary: {
+    text: "See RecurMail's features and privacy details",
+    trackLabel: "features_and_privacy",
+  },
+  relatedHeading: "Compare specific Gmail tools",
+  relatedSlugs: [
+    "recurring-emails-for-gmail-alternative",
+    "free-boomerang-alternative-gmail",
+    "free-right-inbox-alternative-gmail",
+  ],
+  relatedLink: {
+    before: "Read",
+    text: "how to send recurring email in Gmail",
+    slug: "recurring-email-gmail",
+  },
+};
+
+/** Guides served by `app/guides/[slug]`. The two above have their own routes. */
 export const DYNAMIC_GUIDES: GuideDefinition[] = [
   {
     slug: "free-boomerang-alternative-gmail",
@@ -852,15 +991,20 @@ export const DYNAMIC_GUIDES: GuideDefinition[] = [
   },
 ];
 
-export const ALL_GUIDE_SUMMARIES: GuideSummary[] = [
-  ...EXISTING_GUIDE_SUMMARIES,
-  ...DYNAMIC_GUIDES.map(({ slug, category, shortTitle, shortDescription }) => ({
+export const ALL_GUIDES: GuideDefinition[] = [
+  RECURRING_EMAIL_GMAIL_GUIDE,
+  EXTENSION_ALTERNATIVE_GUIDE,
+  ...DYNAMIC_GUIDES,
+];
+
+export const ALL_GUIDE_SUMMARIES: GuideSummary[] = ALL_GUIDES.map(
+  ({ slug, category, shortTitle, shortDescription }) => ({
     slug,
     category,
     shortTitle,
     shortDescription,
-  })),
-];
+  }),
+);
 
 export function getDynamicGuide(slug: string): GuideDefinition | undefined {
   return DYNAMIC_GUIDES.find((guide) => guide.slug === slug);
@@ -969,7 +1113,7 @@ export function buildGuideStructuredData(guide: {
       step: guide.steps.map((step, index) => ({
         "@type": "HowToStep",
         position: index + 1,
-        name: step.name,
+        ...(step.name ? { name: step.name } : {}),
         text: step.text,
       })),
     });

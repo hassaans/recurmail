@@ -1,6 +1,8 @@
 import {
   buildGuideStructuredData,
   type GuideDefinition,
+  type GuideSection,
+  type GuideStep,
   getGuideSummariesBySlugs,
 } from "../lib/guides";
 import { CopyTemplateButton } from "./CopyTemplateButton";
@@ -24,6 +26,60 @@ type GuidePageProps = {
   guide: GuideDefinition;
 };
 
+function GuideSections({ sections }: { sections: GuideSection[] }) {
+  return sections.map((section) => (
+    <section
+      key={section.id}
+      className={styles.section}
+      aria-labelledby={`${section.id}-title`}
+    >
+      <h2 id={`${section.id}-title`}>{section.heading}</h2>
+      {section.paragraphs.map((text) => (
+        <p key={text}>{text}</p>
+      ))}
+      {section.bullets?.length ? (
+        <ul className={styles.list}>
+          {section.bullets.map((bullet) => (
+            <li key={bullet}>{bullet}</li>
+          ))}
+        </ul>
+      ) : null}
+      {section.note ? <GuideNote text={section.note} /> : null}
+    </section>
+  ));
+}
+
+function GuideNote({ text }: { text: string }) {
+  return (
+    <div className={styles.note}>
+      <p>{text}</p>
+    </div>
+  );
+}
+
+function GuideSteps({ steps }: { steps: GuideStep[] }) {
+  if (!steps.some((step) => step.name))
+    return (
+      <ol className={styles.list}>
+        {steps.map((step) => (
+          <li key={step.text}>{step.text}</li>
+        ))}
+      </ol>
+    );
+  return (
+    <ol className={styles.stepList}>
+      {steps.map((step) => (
+        <li key={step.text} className={styles.stepItem}>
+          <div>
+            {step.name ? <strong>{step.name}</strong> : null}
+            <span>{step.text}</span>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function GuidePage({ guide }: GuidePageProps) {
   const related = getGuideSummariesBySlugs(guide.relatedSlugs);
   const structuredData = buildGuideStructuredData(guide);
@@ -34,7 +90,7 @@ export function GuidePage({ guide }: GuidePageProps) {
       <a className={styles.skipLink} href="#main">
         Skip to content
       </a>
-      <SiteHeader variant="guide" relatedGuide="guides" />
+      <SiteHeader variant="guide" relatedGuide={guide.headerLink ?? "guides"} />
       <main id="main" className={`${styles.guide} ${styles.wrap}`}>
         <article>
           <nav className={styles.breadcrumb} aria-label="Breadcrumb">
@@ -42,7 +98,9 @@ export function GuidePage({ guide }: GuidePageProps) {
             <span aria-hidden="true">/</span>
             <a href="/guides">Guides</a>
             <span aria-hidden="true">/</span>
-            <span aria-current="page">{guide.shortTitle}</span>
+            <span aria-current="page">
+              {guide.breadcrumbTitle ?? guide.shortTitle}
+            </span>
           </nav>
 
           <header className={styles.guideHeader}>
@@ -61,6 +119,8 @@ export function GuidePage({ guide }: GuidePageProps) {
           </header>
 
           <div className={styles.guideContent}>
+            <GuideSections sections={guide.introSections ?? []} />
+
             {guide.comparison ? (
               <section
                 className={styles.section}
@@ -148,43 +208,12 @@ export function GuidePage({ guide }: GuidePageProps) {
                 <h2 id="steps-title">
                   {guide.stepsHeading ?? "How to set it up"}
                 </h2>
-                <ol className={styles.stepList}>
-                  {guide.steps.map((step) => (
-                    <li key={step.name} className={styles.stepItem}>
-                      <div>
-                        <strong>{step.name}</strong>
-                        <span>{step.text}</span>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
+                <GuideSteps steps={guide.steps} />
+                {guide.stepsNote ? <GuideNote text={guide.stepsNote} /> : null}
               </section>
             ) : null}
 
-            {guide.sections.map((section) => (
-              <section
-                key={section.id}
-                className={styles.section}
-                aria-labelledby={`${section.id}-title`}
-              >
-                <h2 id={`${section.id}-title`}>{section.heading}</h2>
-                {section.paragraphs.map((text) => (
-                  <p key={text}>{text}</p>
-                ))}
-                {section.bullets?.length ? (
-                  <ul className={styles.list}>
-                    {section.bullets.map((bullet) => (
-                      <li key={bullet}>{bullet}</li>
-                    ))}
-                  </ul>
-                ) : null}
-                {section.note ? (
-                  <div className={styles.note}>
-                    <p>{section.note}</p>
-                  </div>
-                ) : null}
-              </section>
-            ))}
+            <GuideSections sections={guide.sections} />
 
             <section className={styles.ctaCard} aria-labelledby="guide-cta">
               <h2 id="guide-cta">{guide.ctaHeading}</h2>
@@ -195,12 +224,20 @@ export function GuidePage({ guide }: GuidePageProps) {
                   href="/auth/signin"
                   data-track="cta_click"
                   data-track-location="guide"
-                  data-track-label={`create_free_account_${guide.slug}`}
+                  data-track-label={
+                    guide.ctaTrackLabel ?? `create_free_account_${guide.slug}`
+                  }
                 >
                   Create free account
                 </a>
-                <a className={styles.ctaSecondary} href="/#how-it-works">
-                  See how RecurMail works
+                <a
+                  className={styles.ctaSecondary}
+                  href="/#how-it-works"
+                  data-track={guide.ctaSecondary && "cta_click"}
+                  data-track-location={guide.ctaSecondary && "guide"}
+                  data-track-label={guide.ctaSecondary?.trackLabel}
+                >
+                  {guide.ctaSecondary?.text ?? "See how RecurMail works"}
                 </a>
               </div>
             </section>
@@ -228,7 +265,9 @@ export function GuidePage({ guide }: GuidePageProps) {
                 className={styles.section}
                 aria-labelledby="related-title"
               >
-                <h2 id="related-title">More Gmail recurring email guides</h2>
+                <h2 id="related-title">
+                  {guide.relatedHeading ?? "More Gmail recurring email guides"}
+                </h2>
                 <div className={styles.relatedGrid}>
                   {related.map((item) => (
                     <a
@@ -243,8 +282,21 @@ export function GuidePage({ guide }: GuidePageProps) {
                   ))}
                 </div>
                 <p style={{ marginTop: "16px" }}>
+                  {guide.relatedLink ? (
+                    <>
+                      {guide.relatedLink.before}{" "}
+                      <a
+                        className={styles.textLink}
+                        href={`/guides/${guide.relatedLink.slug}`}
+                      >
+                        {guide.relatedLink.text}
+                      </a>{" "}
+                      or{" "}
+                    </>
+                  ) : null}
                   <a className={styles.textLink} href="/guides">
-                    Browse all Gmail guides &rarr;
+                    {guide.relatedLink ? "browse" : "Browse"} all Gmail guides
+                    &rarr;
                   </a>
                 </p>
               </section>
