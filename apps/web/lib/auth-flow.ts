@@ -7,6 +7,7 @@ import {
   forbiddenOrigin,
   readCookie,
   redirectResponse,
+  safeReturnTo,
   sameOrigin,
 } from "./http";
 import { createOAuthState, randomToken } from "./oauth-state";
@@ -215,7 +216,13 @@ export function createAuthHandlers(config: {
         if (!session) throw new Error("Sign-in required");
         const refreshed = await config.auth.refresh(session.refreshToken);
         if (await rejected(refreshed)) throw new Error("Sign-in required");
-        const response = redirectResponse(config.origin, "/dashboard");
+        const requested = new URL(request.url).searchParams.get("returnTo");
+        const validated = requested ? safeReturnTo(requested) : null;
+        const target =
+          validated && !validated.startsWith("/auth/")
+            ? validated
+            : "/dashboard";
+        const response = redirectResponse(config.origin, target);
         response.headers.append(
           "Set-Cookie",
           sessionCookie(refreshed, config.key, config.origin),

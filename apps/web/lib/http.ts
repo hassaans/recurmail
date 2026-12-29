@@ -43,3 +43,22 @@ export function forbiddenOrigin(): Response {
 
 export const isUuid = (value: string): boolean =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
+/** Resolves `returnTo` against a host that cannot exist, to catch other hosts. */
+const INTERNAL_ORIGIN = "http://page.internal";
+
+/**
+ * The path and query of a page on this site, or null for anything a browser
+ * could read as another site: absolute URLs, `//host`, `/\host`, `/.//host`.
+ */
+export function safeReturnTo(returnTo: string): string | null {
+  if (!returnTo.startsWith("/")) return null;
+  try {
+    const url = new URL(returnTo, INTERNAL_ORIGIN);
+    if (url.origin !== INTERNAL_ORIGIN || url.pathname.startsWith("//"))
+      return null;
+    return `${url.pathname}${url.search}`;
+  } catch {
+    return null;
+  }
+}
