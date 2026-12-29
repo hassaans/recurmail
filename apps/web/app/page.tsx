@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import { SiteFooter } from "../components/SiteFooter";
 import { SiteHeader } from "../components/SiteHeader";
+import { ALL_GUIDE_SUMMARIES } from "../lib/guides";
+import { SITE_URL } from "../lib/site";
 import styles from "./page.module.css";
-
-const siteUrl = "https://recurmail.com";
 
 const faqs = [
   {
@@ -33,21 +33,21 @@ const faqs = [
 ];
 
 export const metadata: Metadata = {
-  metadataBase: new URL(siteUrl),
+  metadataBase: new URL(SITE_URL),
   title: "Send recurring emails from Gmail for free | RecurMail",
   description:
     "Write an email once and choose a schedule. RecurMail sends it from your Gmail account each time, with a record in Sent. Free to use.",
-  alternates: { canonical: siteUrl },
+  alternates: { canonical: SITE_URL },
   openGraph: {
     type: "website",
     siteName: "RecurMail",
     title: "Send recurring emails from your own Gmail | RecurMail",
     description:
       "Send rent reminders, weekly updates, and other repeat emails from your Gmail address. RecurMail is free to use.",
-    url: siteUrl,
+    url: SITE_URL,
     images: [
       {
-        url: `${siteUrl}/opengraph-image`,
+        url: `${SITE_URL}/opengraph-image`,
         width: 1200,
         height: 630,
         alt: "RecurMail sends scheduled emails from your Gmail account",
@@ -59,7 +59,7 @@ export const metadata: Metadata = {
     title: "Send recurring emails from Gmail for free | RecurMail",
     description:
       "Write an email once, choose a schedule, and send it from your Gmail account each time.",
-    images: [`${siteUrl}/opengraph-image`],
+    images: [`${SITE_URL}/opengraph-image`],
   },
 };
 
@@ -68,24 +68,24 @@ const structuredData = {
   "@graph": [
     {
       "@type": "WebSite",
-      "@id": `${siteUrl}/#website`,
-      url: siteUrl,
+      "@id": `${SITE_URL}/#website`,
+      url: SITE_URL,
       name: "RecurMail",
     },
     {
       "@type": "SoftwareApplication",
-      "@id": `${siteUrl}/#software`,
+      "@id": `${SITE_URL}/#software`,
       name: "RecurMail",
       applicationCategory: "BusinessApplication",
       operatingSystem: "Web",
       description:
         "Send recurring emails from your own Gmail account on a schedule with the RecurMail web app.",
-      url: siteUrl,
+      url: SITE_URL,
       offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
     },
     {
       "@type": "FAQPage",
-      "@id": `${siteUrl}/#faq`,
+      "@id": `${SITE_URL}/#faq`,
       mainEntity: faqs.map(({ question, answer }) => ({
         "@type": "Question",
         name: question,
@@ -570,7 +570,8 @@ export default function HomePage() {
             </div>
             <div className="p fine">
               <a href="/guides">
-                Browse all 9 Gmail guides and templates &rarr;
+                Browse all {ALL_GUIDE_SUMMARIES.length} Gmail guides and
+                templates &rarr;
               </a>
             </div>
           </div>

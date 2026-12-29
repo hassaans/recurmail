@@ -7,8 +7,8 @@ import {
   ALL_GUIDE_SUMMARIES,
   GUIDES_LAST_MODIFIED,
   type GuideCategory,
-  SITE_URL,
 } from "../../lib/guides";
+import { SITE_URL } from "../../lib/site";
 
 const pageUrl = `${SITE_URL}/guides`;
 const description =

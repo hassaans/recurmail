@@ -1,18 +1,59 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import robots from "../app/robots";
 import sitemap from "../app/sitemap";
+import { GuidePage } from "../components/GuidePage";
 import {
   ALL_GUIDE_SUMMARIES,
+  ALL_GUIDES,
   buildGuideMetadata,
   buildGuideStructuredData,
   DYNAMIC_GUIDES,
   getDynamicGuide,
   getGuideSummariesBySlugs,
-  SITE_URL,
 } from "../lib/guides";
+import { SITE_URL } from "../lib/site";
+
+type HowTo = { name: string; step: Array<{ name?: string; text: string }> };
+type FaqPage = {
+  mainEntity: Array<{ name: string; acceptedAnswer: { text: string } }>;
+};
+
+const decode = (html: string) =>
+  html
+    .replace(/&#x27;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+
+/** The JSON-LD a guide page emits, and the text a visitor sees on it. */
+function renderGuide(guide: (typeof ALL_GUIDES)[number]) {
+  const html = renderToStaticMarkup(createElement(GuidePage, { guide }));
+  const script = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/;
+  const jsonLd = JSON.parse(decode(html.match(script)?.[1] ?? ""));
+  const visible = html
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/g, "")
+    .split(/<[^>]+>/)
+    .map((text) => decode(text).trim())
+    .filter(Boolean);
+  const find = (type: string) =>
+    jsonLd["@graph"].find((entry: { "@type": string }) => {
+      return entry["@type"] === type;
+    });
+  return {
+    visible,
+    howTo: find("HowTo") as HowTo | undefined,
+    faqPage: find("FAQPage") as FaqPage | undefined,
+  };
+}
 
 describe("SEO guides catalog", () => {
-  it("defines all 7 new high-intent comparison, mobile, and use-case pages", () => {
-    expect(DYNAMIC_GUIDES.map((g) => g.slug)).toEqual([
+  it("lists every guide in catalog order", () => {
+    expect(ALL_GUIDE_SUMMARIES.map((g) => g.slug)).toEqual([
+      "recurring-email-gmail",
+      "gmail-recurring-email-extension-alternative",
       "free-boomerang-alternative-gmail",
       "free-right-inbox-alternative-gmail",
       "recurring-emails-for-gmail-alternative",
@@ -21,16 +62,14 @@ describe("SEO guides catalog", () => {
       "monthly-invoice-follow-up-email-gmail",
       "weekly-status-update-email-gmail",
     ]);
-    expect(ALL_GUIDE_SUMMARIES).toHaveLength(9);
   });
 
-  it("ensures every dynamic guide has unique title, description, canonical, valid JSON-LD, and valid related links", () => {
+  it("ensures every guide has unique title, description, canonical, valid JSON-LD, and valid related links", () => {
     const titles = new Set<string>();
     const descriptions = new Set<string>();
     const allSlugs = new Set(ALL_GUIDE_SUMMARIES.map((g) => g.slug));
 
-    for (const guide of DYNAMIC_GUIDES) {
-      expect(getDynamicGuide(guide.slug)).toBe(guide);
+    for (const guide of ALL_GUIDES) {
       expect(titles.has(guide.metaTitle)).toBe(false);
       expect(descriptions.has(guide.metaDescription)).toBe(false);
       titles.add(guide.metaTitle);
@@ -47,8 +86,6 @@ describe("SEO guides catalog", () => {
       const types = jsonLd["@graph"].map((entry) => entry["@type"]);
       expect(types).toContain("BreadcrumbList");
       expect(types).toContain("Article");
-      expect(types).toContain("HowTo");
-      expect(types).toContain("FAQPage");
 
       for (const rel of guide.relatedSlugs) {
         expect(allSlugs.has(rel)).toBe(true);
@@ -59,6 +96,37 @@ describe("SEO guides catalog", () => {
       );
     }
   });
+
+  it("serves the dynamic guides by slug, each with steps and questions", () => {
+    for (const guide of DYNAMIC_GUIDES) {
+      expect(getDynamicGuide(guide.slug)).toBe(guide);
+      expect(guide.steps?.length).toBeGreaterThan(0);
+      expect(guide.faqs.length).toBeGreaterThan(0);
+    }
+  });
+
+  it.each(ALL_GUIDES.map((guide) => [guide.slug, guide] as const))(
+    "emits HowTo and FAQ data that matches the visible text on %s",
+    (_slug, guide) => {
+      const { visible, howTo, faqPage } = renderGuide(guide);
+
+      expect(howTo?.step ?? []).toHaveLength(guide.steps?.length ?? 0);
+      expect(faqPage?.mainEntity ?? []).toHaveLength(guide.faqs.length);
+
+      const marked = [
+        ...(howTo ? [howTo.name] : []),
+        ...(howTo?.step.flatMap(({ name, text }) =>
+          name ? [name, text] : [text],
+        ) ?? []),
+        ...(faqPage?.mainEntity.flatMap(({ name, acceptedAnswer }) => [
+          name,
+          acceptedAnswer.text,
+        ]) ?? []),
+      ];
+      expect(marked.length).toBeGreaterThan(0);
+      for (const text of marked) expect(visible).toContain(text);
+    },
+  );
 
   it("includes copy-paste templates on all three use-case pages", () => {
     for (const slug of [
@@ -71,7 +139,7 @@ describe("SEO guides catalog", () => {
     }
   });
 
-  it("lists homepage, guides hub, and all 9 guides in sitemap.xml", () => {
+  it("lists the homepage, guides hub, every guide, and the legal pages in sitemap.xml", () => {
     const entries = sitemap();
     const urls = entries.map((entry) => entry.url);
     expect(urls).toContain(SITE_URL);
@@ -79,6 +147,13 @@ describe("SEO guides catalog", () => {
     for (const guide of ALL_GUIDE_SUMMARIES) {
       expect(urls).toContain(`${SITE_URL}/guides/${guide.slug}`);
     }
-    expect(urls).toHaveLength(11);
+    expect(urls).toContain(`${SITE_URL}/privacy`);
+    expect(urls).toContain(`${SITE_URL}/terms`);
+    expect(new Set(urls).size).toBe(urls.length);
+    expect(urls).toHaveLength(ALL_GUIDE_SUMMARIES.length + 4);
+  });
+
+  it("points robots.txt at the sitemap", () => {
+    expect(robots().sitemap).toBe(`${SITE_URL}/sitemap.xml`);
   });
 });
