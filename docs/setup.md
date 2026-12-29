@@ -9,7 +9,7 @@
 4. Add `https://www.googleapis.com/auth/gmail.send` to the consent screen.
    Until the app is verified, list your test accounts as test users.
 
-Sign-in requests `openid email profile`. Connecting Gmail requests
+Sign-in requests `openid email`. Connecting Gmail requests
 `openid email gmail.send` with offline access.
 
 ## Supabase
