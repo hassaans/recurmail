@@ -1,9 +1,8 @@
-import { headers } from "next/headers";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import AppShell from "../../../../components/AppShell";
 import controls from "../../../../components/controls.module.css";
 import ScheduleHistory from "../../../../components/ScheduleHistory";
-import { configuredRuntime } from "../../../../lib/runtime";
+import { requireSignedIn } from "../../../../lib/page-auth";
 import { finishedInfo } from "../../../../lib/schedule-finished";
 import { senderAccounts } from "../../../../lib/schedule-summary";
 import type { ScheduleRow, SendHistoryRow } from "../../../../lib/schedules";
@@ -20,23 +19,14 @@ export default async function ScheduleHistoryPage({
 }) {
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
-  const runtime = configuredRuntime();
-  const requestHeaders = await headers();
-  const state = runtime
-    ? await runtime.dashboard(
-        new Request("http://schedules.internal", { headers: requestHeaders }),
-      )
-    : { kind: "signed_out" as const };
-  if (!runtime || state.kind !== "signed_in") redirect("/dashboard");
-  const accounts = senderAccounts(state.connections);
+  const { runtime, user, connections, pageRequest } = await requireSignedIn(
+    `/schedules/${id}`,
+  );
+  const accounts = senderAccounts(connections);
 
-  const apiRequest = (path: string) =>
-    new Request(`http://schedules.internal${path}`, {
-      headers: requestHeaders,
-    });
   const [scheduleResponse, historyResponse] = await Promise.all([
-    runtime.schedules.get(apiRequest(`/api/schedules/${id}`), id),
-    runtime.schedules.history(apiRequest(`/api/schedules/${id}/history`), id),
+    runtime.schedules.get(pageRequest(`/api/schedules/${id}`), id),
+    runtime.schedules.history(pageRequest(`/api/schedules/${id}/history`), id),
   ]);
   if (scheduleResponse.status === 404 || historyResponse.status === 404)
     notFound();
@@ -69,7 +59,7 @@ export default async function ScheduleHistoryPage({
     : null;
 
   return (
-    <AppShell email={state.user.email} active="schedules">
+    <AppShell email={user.email} active="schedules">
       {schedule ? (
         <ScheduleHistory
           schedule={schedule}

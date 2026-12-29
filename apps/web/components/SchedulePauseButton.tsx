@@ -1,10 +1,10 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useCallback, useState, useTransition } from "react";
+import { useState } from "react";
 import type { ScheduleRow } from "../lib/schedules";
 import controls from "./controls.module.css";
-import Toast, { type ToastMessage } from "./Toast";
+import Toast from "./Toast";
+import { useScheduleAction } from "./useScheduleAction";
 
 type SchedulePauseButtonProps = {
   scheduleId: string;
@@ -20,42 +20,15 @@ export default function SchedulePauseButton({
   subject,
   status,
 }: SchedulePauseButtonProps) {
-  const router = useRouter();
   const [requesting, setRequesting] = useState(false);
-  const [refreshing, startRefresh] = useTransition();
-  const [toast, setToast] = useState<ToastMessage | null>(null);
-  const dismissToast = useCallback(() => setToast(null), []);
+  const { toast, dismissToast, refreshing, runAction } = useScheduleAction();
   const action = status === "active" ? "pause" : "resume";
   const pending = requesting || refreshing;
 
   async function run() {
     setRequesting(true);
-    setToast(null);
-    try {
-      const response = await fetch(
-        `/api/schedules/${encodeURIComponent(scheduleId)}/${action}`,
-        { method: "POST", credentials: "same-origin" },
-      );
-      if (!response.ok) {
-        throw new Error(`POST ${action} failed with ${response.status}`);
-      }
-      setToast({
-        tone: "success",
-        text:
-          action === "pause" ? `Paused “${subject}”.` : `Resumed “${subject}”.`,
-      });
-      startRefresh(() => router.refresh());
-    } catch (cause) {
-      console.error(cause);
-      setToast({
-        tone: "error",
-        text: `“${subject}” could not be ${
-          action === "pause" ? "paused" : "resumed"
-        }. Check your connection and try again.`,
-      });
-    } finally {
-      setRequesting(false);
-    }
+    await runAction({ id: scheduleId, subject }, action);
+    setRequesting(false);
   }
 
   return (

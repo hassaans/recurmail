@@ -1,9 +1,7 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
-import { redirect } from "next/navigation";
 import AppShell from "../../../components/AppShell";
 import controls from "../../../components/controls.module.css";
-import { configuredRuntime } from "../../../lib/runtime";
+import { requireSignedIn } from "../../../lib/page-auth";
 import styles from "./page.module.css";
 
 export const metadata: Metadata = {
@@ -16,16 +14,10 @@ export default async function SettingsPage({
 }: {
   searchParams: Promise<{ delete?: string }>;
 }) {
-  const runtime = configuredRuntime();
-  const state = runtime
-    ? await runtime.dashboard(
-        new Request("http://settings.internal", { headers: await headers() }),
-      )
-    : { kind: "signed_out" as const };
-  if (state.kind !== "signed_in") redirect("/dashboard");
+  const { user } = await requireSignedIn("/settings");
   const params = await searchParams;
   return (
-    <AppShell email={state.user.email} active="settings">
+    <AppShell email={user.email} active="settings">
       <header className={styles.pageHeader}>
         <p className={controls.eyebrow}>Account</p>
         <h1>Settings</h1>
@@ -36,7 +28,7 @@ export default async function SettingsPage({
           <div className={styles.accountRow}>
             <p>
               Signed in with Google as{" "}
-              <span className={styles.email}>{state.user.email}</span>
+              <span className={styles.email}>{user.email}</span>
             </p>
             <form method="post" action="/auth/signout">
               <button className={controls.secondary} type="submit">

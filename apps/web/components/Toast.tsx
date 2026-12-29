@@ -13,7 +13,36 @@ type ToastProps = {
   onDismiss: () => void;
 };
 
-const successDismissMs = 6000;
+/** How long a success message stays before it goes away on its own. */
+export const SUCCESS_DISMISS_MS = 6000;
+
+/** A tick for success, an exclamation mark for anything else. */
+export function StatusIcon({ success }: { success: boolean }) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" role="presentation">
+      <path
+        d={success ? "m5 10.5 3.2 3.2L15 7" : "M10 6v5M10 13.5v.5"}
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function DismissIcon() {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <path
+        d="m6 6 8 8M14 6l-8 8"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 // Action feedback. The polite status region is always in the DOM so screen
 // readers announce text that appears in it; a failure mounts its own alert so
@@ -21,32 +50,13 @@ const successDismissMs = 6000;
 export default function Toast({ message, onDismiss }: ToastProps) {
   useEffect(() => {
     if (message?.tone !== "success") return;
-    const timer = setTimeout(onDismiss, successDismissMs);
+    const timer = setTimeout(onDismiss, SUCCESS_DISMISS_MS);
     return () => clearTimeout(timer);
   }, [message, onDismiss]);
   const body = message ? (
     <div className={`${styles.toast} ${styles[message.tone]}`}>
       <span className={styles.icon} aria-hidden="true">
-        {message.tone === "success" ? (
-          <svg viewBox="0 0 20 20" fill="none" role="presentation">
-            <path
-              d="m5 10.5 3.2 3.2L15 7"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        ) : (
-          <svg viewBox="0 0 20 20" fill="none" role="presentation">
-            <path
-              d="M10 6v5M10 13.5v.5"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-            />
-          </svg>
-        )}
+        <StatusIcon success={message.tone === "success"} />
       </span>
       <p className={styles.text}>{message.text}</p>
       <button
@@ -55,14 +65,7 @@ export default function Toast({ message, onDismiss }: ToastProps) {
         onClick={onDismiss}
         aria-label="Dismiss"
       >
-        <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <path
-            d="m6 6 8 8M14 6l-8 8"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-          />
-        </svg>
+        <DismissIcon />
       </button>
     </div>
   ) : null;

@@ -1,6 +1,4 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
-import { redirect } from "next/navigation";
 import AppShell from "../../components/AppShell";
 import controls from "../../components/controls.module.css";
 import DashboardNotices, {
@@ -9,8 +7,8 @@ import DashboardNotices, {
 import GmailAccounts from "../../components/GmailAccounts";
 import ScheduleList from "../../components/ScheduleList";
 import { MAX_GMAIL_CONNECTIONS } from "../../lib/connections";
+import { readPageSession, redirectToRefresh } from "../../lib/page-auth";
 import { reportFailure } from "../../lib/report-error";
-import { configuredRuntime } from "../../lib/runtime";
 import { limitWarningText } from "../../lib/schedule-editor";
 import { finishedInfo } from "../../lib/schedule-finished";
 import {
@@ -106,15 +104,8 @@ export default async function Dashboard({
   searchParams: Promise<SearchParams>;
 }) {
   const params = await searchParams;
-  const runtime = configuredRuntime();
-  const requestHeaders = await headers();
-  const dashboardRequest = new Request("http://dashboard.internal", {
-    headers: requestHeaders,
-  });
-  const state = runtime
-    ? await runtime.dashboard(dashboardRequest)
-    : { kind: "signed_out" as const };
-  if (state.kind === "refresh") redirect("/auth/refresh");
+  const { runtime, state, pageRequest } = await readPageSession();
+  if (state.kind === "refresh") redirectToRefresh();
   const user = state.kind === "signed_in" ? state.user : null;
   const connections = state.kind === "signed_in" ? state.connections : [];
   const accounts = senderAccounts(connections);
@@ -128,9 +119,7 @@ export default async function Dashboard({
   let loadError = false;
   if (user && runtime) {
     const response = await runtime.schedules.list(
-      new Request("http://dashboard.internal/api/schedules", {
-        headers: requestHeaders,
-      }),
+      pageRequest("/api/schedules"),
     );
     if (response.ok) {
       const result = (await response.json()) as { schedules?: ScheduleRow[] };
@@ -139,10 +128,7 @@ export default async function Dashboard({
       // its sends went out. Everything else is derived from the row itself.
       const sentCount = async (id: string): Promise<number | null> => {
         const history = await runtime.schedules.history(
-          new Request(
-            `http://dashboard.internal/api/schedules/${encodeURIComponent(id)}/history`,
-            { headers: requestHeaders },
-          ),
+          pageRequest(`/api/schedules/${encodeURIComponent(id)}/history`),
           id,
         );
         if (!history.ok) {
@@ -185,7 +171,7 @@ export default async function Dashboard({
         params.gmail,
         user && runtime
           ? noticeEmail(
-              runtime.gmailNoticeEmail(dashboardRequest, user.id, params.gmail),
+              runtime.gmailNoticeEmail(pageRequest(), user.id, params.gmail),
             )
           : null,
       )

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { countSchedules, scheduleState } from "../lib/schedule-state";
 import {
   type ScheduleSummary,
@@ -17,7 +17,14 @@ import type { ScheduleRow } from "../lib/schedules";
 import ConfirmDialog from "./ConfirmDialog";
 import controls from "./controls.module.css";
 import styles from "./ScheduleList.module.css";
-import Toast, { type ToastMessage } from "./Toast";
+import Toast from "./Toast";
+import {
+  actionFailure,
+  failureAdvice,
+  schedulePath,
+  scheduleRequest,
+  useScheduleAction,
+} from "./useScheduleAction";
 
 type ScheduleListProps = {
   initialSchedules: ScheduleSummary[];
@@ -43,24 +50,8 @@ const pillClass = {
   warn: controls.pillWarn,
 } as const;
 
-/** A failed request, carrying the server's own message when it sent one. */
-class RequestFailed extends Error {
-  constructor(
-    readonly status: number,
-    readonly serverMessage: string | null,
-    fallback: string,
-  ) {
-    super(serverMessage ?? fallback);
-  }
-}
-
 function Spinner() {
   return <span className={controls.spinner} aria-hidden="true" />;
-}
-
-function schedulePath(id: string, action?: "pause" | "resume") {
-  const base = `/api/schedules/${encodeURIComponent(id)}`;
-  return action ? `${base}/${action}` : base;
 }
 
 /** Finished schedules have no send left to resume; they restart from Edit. */
@@ -88,43 +79,21 @@ export default function ScheduleList({
 }: ScheduleListProps) {
   const [schedules, setSchedules] = useState(initialSchedules);
   const [pending, setPending] = useState<Pending>(null);
-  const [toast, setToast] = useState<ToastMessage | null>(null);
+  // Every change refreshes the page's server data too, because the Gmail
+  // accounts card counts the schedules that a disconnect would pause.
+  const { toast, setToast, dismissToast, refresh, runAction } =
+    useScheduleAction();
   const [pendingDelete, setPendingDelete] = useState<ScheduleSummary | null>(
     null,
   );
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [bulk, setBulk] = useState<BulkAction | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
-  const dismissToast = useCallback(() => setToast(null), []);
   const canEdit = accounts.some((account) => account.status === "connected");
   // With one account the sender goes without saying; with more, each card
   // names the account it sends from.
   const showSender = accounts.length > 1;
   const busy = pending !== null;
-
-  async function request(path: string, method: "POST" | "DELETE") {
-    const response = await fetch(path, { method, credentials: "same-origin" });
-    if (!response.ok) {
-      let serverMessage: string | null = null;
-      try {
-        const body = (await response.json()) as {
-          error?: { message?: unknown };
-        };
-        if (typeof body.error?.message === "string")
-          serverMessage = body.error.message;
-      } catch (cause) {
-        console.error(cause);
-      }
-      throw new RequestFailed(
-        response.status,
-        serverMessage,
-        `${method} ${path} failed with ${response.status}`,
-      );
-    }
-    return response.status === 204
-      ? null
-      : ((await response.json()) as { schedule?: ScheduleRow });
-  }
 
   // The finished check runs on the server when the page renders. Reloads keep
   // it for a schedule that is still paused; the actions here never finish or
@@ -167,39 +136,10 @@ export default function ScheduleList({
   async function toggle(schedule: ScheduleSummary) {
     const action = schedule.status === "active" ? "pause" : "resume";
     setPending({ kind: action, id: schedule.id });
-    setToast(null);
-    try {
-      const result = await request(schedulePath(schedule.id, action), "POST");
-      if (result?.schedule) applyUpdate(result.schedule);
-      else await reload();
-      setToast({
-        tone: "success",
-        text:
-          action === "pause"
-            ? `Paused “${schedule.subject}”.`
-            : `Resumed “${schedule.subject}”.`,
-      });
-    } catch (cause) {
-      console.error(cause);
-      // A 400 carries the server's reason, such as the sender needing a
-      // reconnect; anything else is most likely the network.
-      const reason =
-        cause instanceof RequestFailed && cause.status === 400
-          ? cause.serverMessage
-          : null;
-      setToast({
-        tone: "error",
-        text: reason
-          ? `“${schedule.subject}” could not be ${
-              action === "pause" ? "paused" : "resumed"
-            }. ${reason}.`
-          : `“${schedule.subject}” could not be ${
-              action === "pause" ? "paused" : "resumed"
-            }. Check your connection and try again.`,
-      });
-    } finally {
-      setPending(null);
-    }
+    await runAction(schedule, action, (row) =>
+      row ? applyUpdate(row) : reload(),
+    );
+    setPending(null);
   }
 
   function openBulk(action: BulkAction) {
@@ -220,14 +160,10 @@ export default function ScheduleList({
     setBulkError(null);
     const activeCount = schedules.filter((s) => s.status === "active").length;
     try {
-      const response = await fetch("/api/schedules/pause-all", {
-        method: "POST",
-        credentials: "same-origin",
-      });
-      if (!response.ok) {
-        throw new Error(`POST pause-all failed with ${response.status}`);
-      }
-      const result = (await response.json()) as { paused?: number };
+      const result = await scheduleRequest<{ paused?: number }>(
+        "/api/schedules/pause-all",
+        "POST",
+      );
       setSchedules((current) =>
         current.map((schedule) =>
           schedule.status === "active"
@@ -238,47 +174,56 @@ export default function ScheduleList({
       setBulk(null);
       setToast({
         tone: "success",
-        text: `Paused ${countSchedules(result.paused ?? activeCount)}.`,
+        text: `Paused ${countSchedules(result?.paused ?? activeCount)}.`,
       });
+      refresh();
     } catch (cause) {
       console.error(cause);
       setBulkError(
-        "Your schedules could not be paused. Check your connection and try again.",
+        `Your schedules could not be paused. ${failureAdvice(cause)}`,
       );
     } finally {
       setPending(null);
     }
   }
 
+  // One request per schedule, stopping at the first failure. The message names
+  // the schedule that stopped it, since the fix is usually on that one.
   async function confirmResumeAll() {
     setPending({ kind: "resume-all" });
     setBulkError(null);
     const paused = schedules.filter(resumable);
     let resumed = 0;
-    try {
-      for (const schedule of paused) {
-        const result = await request(
+    let failure: string | null = null;
+    for (const schedule of paused) {
+      try {
+        const result = await scheduleRequest(
           schedulePath(schedule.id, "resume"),
           "POST",
         );
         if (result?.schedule) applyUpdate(result.schedule);
         resumed += 1;
+      } catch (cause) {
+        console.error(cause);
+        failure = actionFailure(schedule.subject, "resume", cause);
+        break;
       }
+    }
+    if (failure) {
+      setBulkError(
+        resumed
+          ? `Resumed ${resumed} of ${paused.length}. ${failure}`
+          : failure,
+      );
+    } else {
       setBulk(null);
       setToast({
         tone: "success",
         text: `Resumed ${countSchedules(resumed)}.`,
       });
-    } catch (cause) {
-      console.error(cause);
-      setBulkError(
-        resumed
-          ? `${resumed} of ${paused.length} resumed. The rest could not be resumed. Check your connection and try again.`
-          : "Your schedules could not be resumed. Check your connection and try again.",
-      );
-    } finally {
-      setPending(null);
     }
+    if (resumed) refresh();
+    setPending(null);
   }
 
   function cancelDelete() {
@@ -292,12 +237,13 @@ export default function ScheduleList({
     setPending({ kind: "delete" });
     setDeleteError(null);
     try {
-      await request(schedulePath(target.id), "DELETE");
+      await scheduleRequest(schedulePath(target.id), "DELETE");
       setSchedules((current) =>
         current.filter((schedule) => schedule.id !== target.id),
       );
       setPendingDelete(null);
       setToast({ tone: "success", text: "Schedule deleted." });
+      refresh();
     } catch (cause) {
       console.error(cause);
       setDeleteError("That schedule could not be deleted. Try again.");
