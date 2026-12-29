@@ -1,5 +1,8 @@
 import "server-only";
 
+/** A hung Auth service must not hold the user's request open. */
+const AUTH_TIMEOUT_MS = 10_000;
+
 export interface SignedInUser {
   id: string;
   email: string;
@@ -31,6 +34,7 @@ export function createSupabaseAdmin(config: {
             apikey: config.secretKey,
           },
           cache: "no-store",
+          signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
         },
       );
       if (!response.ok) throw new Error("Account deletion failed");
@@ -68,6 +72,7 @@ export function createSupabaseAuth(config: {
       return await fetcher(`${config.url}/auth/v1${path}`, {
         ...init,
         cache: "no-store",
+        signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
       });
     } catch {
       throw new AuthUnavailableError("Auth is unreachable");

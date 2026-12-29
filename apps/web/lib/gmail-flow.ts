@@ -1,5 +1,4 @@
 import "server-only";
-import { createHash, randomBytes } from "node:crypto";
 import type { ServerAnalytics } from "./analytics-server";
 import {
   ConnectionAddressConflictError,
@@ -11,7 +10,14 @@ import {
 } from "./connections";
 import { decryptRefreshToken, encryptRefreshToken } from "./crypto";
 import type { GoogleProvider, GrantedAccount } from "./google";
-import { cookieHeader, readCookie, redirectResponse, sameOrigin } from "./http";
+import {
+  cookieHeader,
+  forbiddenOrigin,
+  readCookie,
+  redirectResponse,
+  sameOrigin,
+} from "./http";
+import { createOAuthState } from "./oauth-state";
 import { reportFailure } from "./report-error";
 import type { SignedInUser } from "./supabase-auth";
 
@@ -20,8 +26,6 @@ export interface Identity {
   accessToken: string;
 }
 export type Authenticate = (request: Request) => Promise<Identity | null>;
-const stateCookie = "rm_gmail_state";
-const stateLifetime = 600_000;
 const noticeCookie = "rm_gmail_notice";
 const noticeLifetime = 60_000;
 
@@ -69,6 +73,14 @@ export function createGmailHandlers(config: {
   now?: () => number;
 }) {
   const now = config.now ?? Date.now;
+  // Sealed for the signed-in user id, so another user's cookie cannot
+  // complete this flow.
+  const oauthState = createOAuthState({
+    cookie: "rm_gmail_state",
+    origin: config.origin,
+    key: config.key,
+    now,
+  });
   const callbackUri = `${config.origin}/api/gmail/callback`;
   const track: ServerAnalytics["track"] = async (request, event, input) =>
     config.analytics?.track(request, event, input);
@@ -109,18 +121,6 @@ export function createGmailHandlers(config: {
   }
   const signIn = () =>
     redirectResponse(config.origin, "/dashboard?auth=required");
-  const forbidden = () =>
-    new Response("Request origin is not allowed", {
-      status: 403,
-      headers: { "Cache-Control": "no-store" },
-    });
-  function clearState(response: Response) {
-    response.headers.append(
-      "Set-Cookie",
-      cookieHeader(stateCookie, "", config.origin, 0),
-    );
-    return response;
-  }
   // The connection to reconnect, if the form named one. Anything else means
   // "add another account".
   async function requestedConnectionId(
@@ -138,7 +138,7 @@ export function createGmailHandlers(config: {
   }
   return {
     async connect(request: Request): Promise<Response> {
-      if (!sameOrigin(request, config.origin)) return forbidden();
+      if (!sameOrigin(request, config.origin)) return forbiddenOrigin();
       try {
         const identity = await config.authenticate(request);
         if (!identity) return signIn();
@@ -160,17 +160,9 @@ export function createGmailHandlers(config: {
             account_count: connections.length,
           },
         });
-        const state = randomBytes(32).toString("base64url");
-        const verifier = randomBytes(32).toString("base64url");
-        const envelope = encryptRefreshToken(
-          JSON.stringify({
-            state,
-            verifier,
-            hint: reconnecting?.google_email ?? null,
-            expiresAt: now() + stateLifetime,
-          }),
-          config.key,
+        const { state, challenge, setCookie } = oauthState.start(
           identity.user.id,
+          { hint: reconnecting?.google_email ?? null },
         );
         const response = redirectResponse(
           config.origin,
@@ -178,20 +170,10 @@ export function createGmailHandlers(config: {
             redirectUri: callbackUri,
             state,
             ...(reconnecting ? { email: reconnecting.google_email } : {}),
-            challenge: createHash("sha256")
-              .update(verifier)
-              .digest("base64url"),
+            challenge,
           }),
         );
-        response.headers.append(
-          "Set-Cookie",
-          cookieHeader(
-            stateCookie,
-            envelope,
-            config.origin,
-            stateLifetime / 1000,
-          ),
-        );
+        response.headers.append("Set-Cookie", setCookie);
         return response;
       } catch (error) {
         reportFailure("gmail_connect_failed", error);
@@ -205,25 +187,11 @@ export function createGmailHandlers(config: {
       let user: SignedInUser | undefined;
       try {
         const identity = await config.authenticate(request);
-        if (!identity) return clearState(signIn());
+        if (!identity) return oauthState.clear(signIn());
         user = identity.user;
-        const envelope = readCookie(request, stateCookie);
-        if (!envelope) return clearState(result(request, "failed"));
-        // The envelope is bound to the signed-in user id through the cipher's
-        // associated data, so another user's cookie cannot complete this flow.
-        const saved = JSON.parse(
-          decryptRefreshToken(envelope, config.key, identity.user.id),
-        );
+        const saved = oauthState.read(request, identity.user.id);
+        if (!saved) return oauthState.clear(result(request, "failed"));
         const params = new URL(request.url).searchParams;
-        if (
-          !saved.state ||
-          typeof saved.verifier !== "string" ||
-          !/^[A-Za-z0-9_-]{43}$/.test(saved.verifier) ||
-          saved.state !== params.get("state") ||
-          !Number.isFinite(saved.expiresAt) ||
-          saved.expiresAt <= now()
-        )
-          return clearState(result(request, "failed"));
         if (params.get("error")) {
           const denied = params.get("error") === "access_denied";
           await track(
@@ -235,10 +203,12 @@ export function createGmailHandlers(config: {
               properties: { reason: "google" },
             },
           );
-          return clearState(result(request, denied ? "denied" : "failed"));
+          return oauthState.clear(
+            result(request, denied ? "denied" : "failed"),
+          );
         }
         const code = params.get("code");
-        if (!code) return clearState(result(request, "failed"));
+        if (!code) return oauthState.clear(result(request, "failed"));
         granted = await config.google.exchangeCode(
           code,
           callbackUri,
@@ -269,7 +239,7 @@ export function createGmailHandlers(config: {
             reconnect: typeof saved.hint === "string",
           },
         });
-        return clearState(
+        return oauthState.clear(
           result(request, "connected", {
             userId: identity.user.id,
             email: granted.email,
@@ -307,7 +277,7 @@ export function createGmailHandlers(config: {
             }
           }
         }
-        return clearState(
+        return oauthState.clear(
           result(
             request,
             status,
@@ -319,7 +289,7 @@ export function createGmailHandlers(config: {
       }
     },
     async disconnect(request: Request): Promise<Response> {
-      if (!sameOrigin(request, config.origin)) return forbidden();
+      if (!sameOrigin(request, config.origin)) return forbiddenOrigin();
       try {
         const identity = await config.authenticate(request);
         if (!identity) return signIn();
@@ -355,7 +325,7 @@ export function createGmailHandlers(config: {
           userId,
           userEmail: identity.user.email,
         });
-        return clearState(
+        return oauthState.clear(
           result(request, "disconnected", {
             userId,
             email: credential.google_email,

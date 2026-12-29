@@ -1,5 +1,7 @@
 import "server-only";
 import type { PublicConnection } from "./connections";
+import { isUuid } from "./http";
+import { createPostgrest, isRowList, type Row } from "./postgrest";
 import type {
   ScheduleChanges,
   ScheduleRow,
@@ -68,7 +70,11 @@ export function createScheduleStore(config: {
   publishableKey: string;
   fetcher?: typeof fetch;
 }): ScheduleStore {
-  const fetcher = config.fetcher ?? fetch;
+  const send = createPostgrest({
+    url: config.url,
+    apiKey: config.publishableKey,
+    fetcher: config.fetcher,
+  });
 
   async function request(
     table: "schedules" | "gmail_connections" | "send_log",
@@ -76,31 +82,21 @@ export function createScheduleStore(config: {
     method: "GET" | "POST" | "PATCH" | "DELETE",
     accessToken: string,
     body?: object,
-  ): Promise<Record<string, unknown>[]> {
-    const url = new URL(`${config.url}/rest/v1/${table}`);
-    url.search = new URLSearchParams(params).toString();
-    const response = await fetcher(url.toString(), {
+  ): Promise<Row[]> {
+    const response = await send(table, {
       method,
-      headers: {
-        apikey: config.publishableKey,
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-        Prefer: "return=representation",
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      cache: "no-store",
+      params,
+      body,
+      accessToken,
+      prefer: "return=representation",
     });
     if (!response.ok) throw new ScheduleStorageError(response.status);
     const rows: unknown = await response.json();
-    if (
-      !Array.isArray(rows) ||
-      rows.some((row) => !row || typeof row !== "object" || Array.isArray(row))
-    )
-      throw new ScheduleStorageError(502);
+    if (!isRowList(rows)) throw new ScheduleStorageError(502);
     return rows;
   }
 
-  function schedule(row: Record<string, unknown>, userId: string): ScheduleRow {
+  function schedule(row: Row, userId: string): ScheduleRow {
     if (row.user_id !== userId) throw new ScheduleStorageError(502);
     return Object.fromEntries(
       scheduleFields.map((field) => [
@@ -117,8 +113,7 @@ export function createScheduleStore(config: {
 
   // IDs are UUIDs in Supabase. Invalid or foreign IDs both produce no owned row,
   // avoiding database cast errors and disclosure of any other owner's records.
-  const validId = (id: string) =>
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+  const validId = isUuid;
 
   return {
     async list(userId, accessToken) {

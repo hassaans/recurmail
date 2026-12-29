@@ -78,7 +78,7 @@ describe("owner admin metrics", () => {
     });
     expect(calls[1].init?.headers).toEqual({
       apikey: "sb_secret_admin",
-      "content-type": "application/json",
+      "Content-Type": "application/json",
     });
     expect(JSON.stringify(result)).not.toContain("owner@example.com");
   });

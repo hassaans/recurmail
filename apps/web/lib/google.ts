@@ -1,4 +1,14 @@
 import "server-only";
+import {
+  exchangeGoogleCode,
+  GOOGLE_OAUTH_TIMEOUT_MS,
+  GOOGLE_TOKEN_ORIGIN,
+  postGoogleForm,
+  readGoogleJson,
+  testOrigin,
+} from "./google-oauth";
+
+export { GOOGLE_OAUTH_TIMEOUT_MS, readGoogleJson };
 
 export const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
 /**
@@ -61,47 +71,8 @@ export class GmailSendError extends Error {
   }
 }
 
-/** A hung OAuth endpoint must not hold the user's request open. */
-export const GOOGLE_OAUTH_TIMEOUT_MS = 10_000;
 /** A send uploads the whole message, so it gets longer than a token request. */
 export const GMAIL_SEND_TIMEOUT_MS = 15_000;
-
-/**
- * Google answers with JSON, but an outage can put an HTML error page in front
- * of it. A body that is not a JSON object reads as empty, so callers reach
- * their own typed error. A timeout or dropped connection still throws.
- */
-export async function readGoogleJson(
-  response: Response,
-): Promise<Record<string, unknown>> {
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch (error) {
-    if (error instanceof SyntaxError) return {};
-    throw error;
-  }
-  return body && typeof body === "object"
-    ? (body as Record<string, unknown>)
-    : {};
-}
-
-// Browser tests may use a local provider; deployed builds always use Google.
-function loopbackOrigin(value: string, message: string): string {
-  let endpoint: URL;
-  try {
-    endpoint = new URL(value);
-  } catch {
-    throw new Error(message);
-  }
-  if (
-    endpoint.protocol !== "http:" ||
-    !["127.0.0.1", "[::1]"].includes(endpoint.hostname) ||
-    endpoint.origin !== value
-  )
-    throw new Error(message);
-  return endpoint.origin;
-}
 
 export function isWorkspaceAddress(email: string): boolean {
   return !["gmail.com", "googlemail.com"].includes(
@@ -165,23 +136,15 @@ export function createGoogleProvider(config: {
 }): GoogleProvider {
   const fetcher = config.fetcher ?? fetch;
   const now = config.now ?? Date.now;
-  let authorizationEndpoint = "https://accounts.google.com/o/oauth2/v2/auth";
-  let tokenOrigin = "https://oauth2.googleapis.com";
-  let gmailOrigin = "https://gmail.googleapis.com";
-  if (config.testOAuthOrigin && process.env.NODE_ENV !== "production") {
-    const origin = loopbackOrigin(
-      config.testOAuthOrigin,
-      "Test OAuth endpoint must be a loopback origin",
-    );
-    authorizationEndpoint = `${origin}/o/oauth2/v2/auth`;
-    tokenOrigin = origin;
-  }
-  if (config.testGmailOrigin && process.env.NODE_ENV !== "production") {
-    gmailOrigin = loopbackOrigin(
-      config.testGmailOrigin,
-      "Test Gmail endpoint must be a loopback origin",
-    );
-  }
+  const testOAuthOrigin = testOrigin(
+    config.testOAuthOrigin,
+    "Test OAuth endpoint",
+  );
+  const authorizationEndpoint = `${testOAuthOrigin ?? "https://accounts.google.com"}/o/oauth2/v2/auth`;
+  const tokenOrigin = testOAuthOrigin ?? GOOGLE_TOKEN_ORIGIN;
+  const gmailOrigin =
+    testOrigin(config.testGmailOrigin, "Test Gmail endpoint") ??
+    "https://gmail.googleapis.com";
   return {
     authorizationUrl({ redirectUri, state, challenge, email }) {
       const url = new URL(authorizationEndpoint);
@@ -203,29 +166,21 @@ export function createGoogleProvider(config: {
       return url.toString();
     },
     async exchangeCode(code, redirectUri, verifier) {
-      const response = await fetcher(`${tokenOrigin}/token`, {
-        method: "POST",
-        body: new URLSearchParams({
-          code,
-          code_verifier: verifier,
-          client_id: config.clientId,
-          client_secret: config.clientSecret,
-          redirect_uri: redirectUri,
-          grant_type: "authorization_code",
-        }),
-        cache: "no-store",
-        signal: AbortSignal.timeout(GOOGLE_OAUTH_TIMEOUT_MS),
-      });
-      const body = await readGoogleJson(response);
+      const body = await exchangeGoogleCode(
+        { ...config, fetcher, tokenOrigin },
+        code,
+        redirectUri,
+        verifier,
+      );
       const scopes =
-        typeof body.scope === "string" ? body.scope.split(/\s+/) : [];
+        typeof body?.scope === "string" ? body.scope.split(/\s+/) : [];
       const account = grantedAccountFromIdToken(
-        body.id_token,
+        body?.id_token,
         config.clientId,
         now(),
       );
       if (
-        !response.ok ||
+        !body ||
         typeof body.refresh_token !== "string" ||
         !body.refresh_token ||
         !scopes.includes(GMAIL_SEND_SCOPE) ||
@@ -237,11 +192,8 @@ export function createGoogleProvider(config: {
       return { refreshToken: body.refresh_token, ...account };
     },
     async revoke(refreshToken) {
-      const response = await fetcher(`${tokenOrigin}/revoke`, {
-        method: "POST",
-        body: new URLSearchParams({ token: refreshToken }),
-        cache: "no-store",
-        signal: AbortSignal.timeout(GOOGLE_OAUTH_TIMEOUT_MS),
+      const response = await postGoogleForm(fetcher, `${tokenOrigin}/revoke`, {
+        token: refreshToken,
       });
       if (response.ok) return;
       if (response.status === 400) {
@@ -251,16 +203,11 @@ export function createGoogleProvider(config: {
       throw new Error("Gmail revocation failed");
     },
     async refreshAccessToken(refreshToken) {
-      const response = await fetcher(`${tokenOrigin}/token`, {
-        method: "POST",
-        body: new URLSearchParams({
-          client_id: config.clientId,
-          client_secret: config.clientSecret,
-          refresh_token: refreshToken,
-          grant_type: "refresh_token",
-        }),
-        cache: "no-store",
-        signal: AbortSignal.timeout(GOOGLE_OAUTH_TIMEOUT_MS),
+      const response = await postGoogleForm(fetcher, `${tokenOrigin}/token`, {
+        client_id: config.clientId,
+        client_secret: config.clientSecret,
+        refresh_token: refreshToken,
+        grant_type: "refresh_token",
       });
       const body = await readGoogleJson(response);
       if (!response.ok) {

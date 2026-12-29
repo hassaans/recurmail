@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadAdminMetrics } from "../lib/admin-metrics";
 import { sessionCookie } from "../lib/auth-flow";
+import { createConnectionStore } from "../lib/connections";
 import {
   createGoogleProvider,
   GmailSendError,
@@ -8,6 +9,12 @@ import {
 } from "../lib/google";
 import { createGoogleSignIn } from "../lib/google-signin";
 import { configuredRuntime } from "../lib/runtime";
+import { createScheduleStore } from "../lib/schedule-store";
+import {
+  AuthUnavailableError,
+  createSupabaseAdmin,
+  createSupabaseAuth,
+} from "../lib/supabase-auth";
 import { createTestSendHandler, createTestSendStore } from "../lib/test-send";
 
 const origin = "https://app.test";
@@ -264,6 +271,87 @@ describe("outbound request timeouts", () => {
       ["/rest/v1/test_sends", 10_000],
       ["/rest/v1/rpc/mark_test_send_reconnect_needed", 10_000],
     ]);
+  });
+
+  it("bounds every connection and schedule storage call", async () => {
+    const { fetcher, requests } = recorder(() => Response.json([]));
+    const url = "https://db.test";
+    const id = "11111111-1111-4111-8111-111111111111";
+    const connections = createConnectionStore({
+      url,
+      publishableKey: "fake-publishable",
+      secretKey: "fake-secret-key",
+      fetcher,
+    });
+    await connections.list("owner", "fake-access");
+    await connections.readCredential("owner", id);
+    await connections.pauseSchedules("owner", id);
+    await connections.delete("owner", id);
+    const schedules = createScheduleStore({
+      url,
+      publishableKey: "fake-publishable",
+      fetcher,
+    });
+    await schedules.list("owner", "fake-access");
+    await schedules.pauseAll("owner", "fake-access");
+    await schedules.history("owner", id, "fake-access");
+    expect(requests).toEqual([
+      ["/rest/v1/gmail_connections", 10_000],
+      ["/rest/v1/gmail_connections", 10_000],
+      ["/rest/v1/schedules", 10_000],
+      ["/rest/v1/gmail_connections", 10_000],
+      ["/rest/v1/schedules", 10_000],
+      ["/rest/v1/schedules", 10_000],
+      ["/rest/v1/send_log", 10_000],
+    ]);
+  });
+
+  it("bounds every Supabase Auth call", async () => {
+    const { fetcher, requests } = recorder((url) =>
+      url.endsWith("/user")
+        ? Response.json(owner)
+        : Response.json({
+            access_token: "fake-access",
+            refresh_token: "fake-refresh",
+            expires_in: 3600,
+          }),
+    );
+    const url = "https://db.test";
+    const auth = createSupabaseAuth({
+      url,
+      publishableKey: "fake-publishable",
+      fetcher,
+    });
+    await auth.exchangeIdToken("fake-id", "nonce");
+    await auth.refresh("fake-refresh");
+    await auth.getUser("fake-access");
+    await createSupabaseAdmin({
+      url,
+      secretKey: "fake-secret-key",
+      fetcher,
+    }).deleteUser("owner");
+    expect(requests).toEqual([
+      ["/auth/v1/token", 10_000],
+      ["/auth/v1/token", 10_000],
+      ["/auth/v1/user", 10_000],
+      ["/auth/v1/admin/users/owner", 10_000],
+    ]);
+  });
+
+  it("treats an Auth timeout as an outage, not a rejected session", async () => {
+    const auth = createSupabaseAuth({
+      url: "https://db.test",
+      publishableKey: "fake-publishable",
+      fetcher: async () => {
+        throw new DOMException("Timed out", "TimeoutError");
+      },
+    });
+    await expect(auth.refresh("fake-refresh")).rejects.toBeInstanceOf(
+      AuthUnavailableError,
+    );
+    await expect(auth.getUser("fake-access")).rejects.toBeInstanceOf(
+      AuthUnavailableError,
+    );
   });
 
   it("bounds the admin metrics query", async () => {

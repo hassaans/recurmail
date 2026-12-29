@@ -1,8 +1,15 @@
 import "server-only";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { type ServerAnalytics, tokenIdentity } from "./analytics-server";
 import { decryptRefreshToken, encryptRefreshToken } from "./crypto";
-import { cookieHeader, readCookie, redirectResponse, sameOrigin } from "./http";
+import {
+  cookieHeader,
+  forbiddenOrigin,
+  readCookie,
+  redirectResponse,
+  sameOrigin,
+} from "./http";
+import { createOAuthState, randomToken } from "./oauth-state";
 import { reportFailure } from "./report-error";
 import {
   AuthUnavailableError,
@@ -10,7 +17,7 @@ import {
   type SignedInUser,
 } from "./supabase-auth";
 
-const stateCookie = "rm_auth_state";
+const stateOwner = "auth-state";
 export const SESSION_COOKIE = "rm_session";
 
 interface SignInAuth {
@@ -97,6 +104,12 @@ export function createAuthHandlers(config: {
   now?: () => number;
 }) {
   const now = config.now ?? Date.now;
+  const oauthState = createOAuthState({
+    cookie: "rm_auth_state",
+    origin: config.origin,
+    key: config.key,
+    now,
+  });
   function failure() {
     return redirectResponse(config.origin, "/dashboard?auth=failed");
   }
@@ -132,13 +145,6 @@ export function createAuthHandlers(config: {
       { userId: user.id, userEmail: user.email },
     );
   }
-  function clearState(response: Response) {
-    response.headers.append(
-      "Set-Cookie",
-      cookieHeader(stateCookie, "", config.origin, 0),
-    );
-    return response;
-  }
   // A successful refresh has already used up the old refresh token, so the new
   // session is dropped only when Auth says it is no good. If Auth cannot
   // answer, the dashboard checks the user again on the next request.
@@ -153,36 +159,20 @@ export function createAuthHandlers(config: {
   return {
     async signin(): Promise<Response> {
       try {
-        const state = randomBytes(32).toString("base64url");
-        const verifier = randomBytes(32).toString("base64url");
-        const challenge = createHash("sha256")
-          .update(verifier)
-          .digest("base64url");
-        const nonce = randomBytes(32).toString("base64url");
-        const nonceHash = createHash("sha256").update(nonce).digest("hex");
-        const envelope = encryptRefreshToken(
-          JSON.stringify({
-            state,
-            verifier,
-            nonce,
-            expiresAt: now() + 600_000,
-          }),
-          config.key,
-          "auth-state",
-        );
+        const nonce = randomToken();
+        const { state, challenge, setCookie } = oauthState.start(stateOwner, {
+          nonce,
+        });
         const response = redirectResponse(
           config.origin,
           config.google.authorizationUrl({
             redirectUri: `${config.origin}/auth/callback`,
             state,
             challenge,
-            nonceHash,
+            nonceHash: createHash("sha256").update(nonce).digest("hex"),
           }),
         );
-        response.headers.append(
-          "Set-Cookie",
-          cookieHeader(stateCookie, envelope, config.origin, 600),
-        );
+        response.headers.append("Set-Cookie", setCookie);
         return response;
       } catch (error) {
         reportFailure("auth_signin_failed", error);
@@ -191,24 +181,11 @@ export function createAuthHandlers(config: {
     },
     async callback(request: Request): Promise<Response> {
       try {
-        const envelope = readCookie(request, stateCookie);
-        if (!envelope) return clearState(failure());
-        const saved = JSON.parse(
-          decryptRefreshToken(envelope, config.key, "auth-state"),
-        );
+        const saved = oauthState.read(request, stateOwner);
         const params = new URL(request.url).searchParams;
         const code = params.get("code");
-        if (
-          !saved.state ||
-          !saved.verifier ||
-          !saved.nonce ||
-          saved.state !== params.get("state") ||
-          !Number.isFinite(saved.expiresAt) ||
-          saved.expiresAt <= now() ||
-          params.get("error") ||
-          !code
-        )
-          return clearState(failure());
+        if (typeof saved?.nonce !== "string" || params.get("error") || !code)
+          return oauthState.clear(failure());
         const redirectUri = `${config.origin}/auth/callback`;
         const idToken = await config.google.exchangeCode(
           code,
@@ -217,8 +194,8 @@ export function createAuthHandlers(config: {
         );
         const session = await config.auth.exchangeIdToken(idToken, saved.nonce);
         const user = await config.auth.getUser(session.accessToken);
-        if (!user) return clearState(failure());
-        const response = clearState(
+        if (!user) return oauthState.clear(failure());
+        const response = oauthState.clear(
           redirectResponse(config.origin, "/dashboard"),
         );
         response.headers.append(
@@ -229,7 +206,7 @@ export function createAuthHandlers(config: {
         return response;
       } catch (error) {
         reportFailure("auth_callback_failed", error);
-        return clearState(failure());
+        return oauthState.clear(failure());
       }
     },
     async refresh(request: Request): Promise<Response> {
@@ -259,11 +236,7 @@ export function createAuthHandlers(config: {
     // mutating route, so a cross-site page cannot log the user out. It clears
     // the encrypted session cookie and lands on the homepage.
     async signout(request: Request): Promise<Response> {
-      if (!sameOrigin(request, config.origin))
-        return new Response("Request origin is not allowed", {
-          status: 403,
-          headers: { "Cache-Control": "no-store" },
-        });
+      if (!sameOrigin(request, config.origin)) return forbiddenOrigin();
       const response = redirectResponse(config.origin, "/");
       response.headers.append(
         "Set-Cookie",

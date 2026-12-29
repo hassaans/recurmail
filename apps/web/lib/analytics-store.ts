@@ -1,6 +1,7 @@
 import "server-only";
 import type { AnalyticsEventRow } from "./analytics-events";
 import type { FirstTouch } from "./analytics-source";
+import { createPostgrest, POSTGREST_TIMEOUT_MS } from "./postgrest";
 
 export interface AttributionRow {
   user_id: string;
@@ -91,31 +92,29 @@ export function createAnalyticsStore(config: {
   timeoutMs?: number;
   summaryTimeoutMs?: number;
 }): AnalyticsStore {
-  const fetcher = config.fetcher ?? fetch;
+  const send = createPostgrest({
+    url: config.url,
+    apiKey: config.secretKey,
+    fetcher: config.fetcher,
+  });
   const timeoutMs = config.timeoutMs ?? 2000;
-  const summaryTimeoutMs = config.summaryTimeoutMs ?? 10_000;
+  const summaryTimeoutMs = config.summaryTimeoutMs ?? POSTGREST_TIMEOUT_MS;
   async function request(
     path: string,
     params: Record<string, string>,
     method: "GET" | "POST",
     operation: string,
-    body?: unknown,
+    body?: object,
     timeout = timeoutMs,
   ): Promise<Response> {
-    const url = new URL(`/rest/v1/${path}`, config.url);
-    url.search = new URLSearchParams(params).toString();
-    const response = await fetcher(url.toString(), {
+    const response = await send(path, {
       method,
-      headers: {
-        apikey: config.secretKey,
-        "Content-Type": "application/json",
-        ...(method === "POST" && !path.startsWith("rpc/")
-          ? { Prefer: "return=minimal" }
-          : {}),
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      cache: "no-store",
-      signal: AbortSignal.timeout(timeout),
+      params,
+      body,
+      ...(method === "POST" && !path.startsWith("rpc/")
+        ? { prefer: "return=minimal" }
+        : {}),
+      timeoutMs: timeout,
     });
     if (!response.ok) throw new AnalyticsStorageError(operation);
     return response;

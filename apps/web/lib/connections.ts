@@ -1,4 +1,6 @@
 import "server-only";
+import { isUuid } from "./http";
+import { createPostgrest, isRowList, type Row } from "./postgrest";
 import { reportFailure } from "./report-error";
 
 export const MAX_GMAIL_CONNECTIONS = 10;
@@ -140,10 +142,9 @@ export async function mayRevokeGrant(
 /** A value inside a PostgREST `or` filter, where commas, dots and brackets are syntax. */
 const quoted = (value: string) => `"${value.replace(/["\\]/g, "\\$&")}"`;
 
-export const isConnectionId = (id: string) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+export const isConnectionId = isUuid;
 
-function publicConnection(row: Record<string, unknown>): PublicConnection {
+function publicConnection(row: Row): PublicConnection {
   // Explicit projection protects UI callers even if a provider returns extra columns.
   return {
     id: String(row.id),
@@ -161,64 +162,57 @@ export function createConnectionStore(config: {
   secretKey: string;
   fetcher?: typeof fetch;
 }): ConnectionStore {
-  const fetcher = config.fetcher ?? fetch;
-  async function request(
-    table: string,
-    params: Record<string, string>,
-    method: string,
-    accessToken: string | undefined,
-    service: boolean,
-    body?: object,
-  ) {
-    const url = new URL(`${config.url}/rest/v1/${table}`);
-    url.search = new URLSearchParams(params).toString();
-    const response = await fetcher(url.toString(), {
-      method,
-      headers: {
-        apikey: service ? config.secretKey : config.publishableKey,
-        ...(!service ? { Authorization: `Bearer ${accessToken}` } : {}),
-        "Content-Type": "application/json",
-        Prefer: "return=minimal",
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      cache: "no-store",
-    });
+  const { url, fetcher } = config;
+  const asUser = createPostgrest({
+    url,
+    apiKey: config.publishableKey,
+    fetcher,
+  });
+  const asService = createPostgrest({ url, apiKey: config.secretKey, fetcher });
+  async function rows(response: Response): Promise<Row[]> {
     if (!response.ok) throw await storageError(response);
-    return response;
-  }
-  async function rows(
-    table: string,
-    params: Record<string, string>,
-    accessToken: string | undefined,
-    service: boolean,
-  ): Promise<Record<string, unknown>[]> {
-    const response = await request(table, params, "GET", accessToken, service);
     const body: unknown = await response.json();
-    if (
-      !Array.isArray(body) ||
-      body.some((row) => !row || typeof row !== "object" || Array.isArray(row))
-    )
-      throw new Error("Connection storage failed");
+    if (!isRowList(body)) throw new Error("Connection storage failed");
     return body;
   }
-  const accountRows = (userId: string) =>
+  /** The matching connections, read server-side. */
+  const read = async (params: Record<string, string>) =>
     rows(
-      "gmail_connections",
-      { user_id: `eq.${userId}`, select: "id,google_email,google_sub" },
-      undefined,
-      true,
+      await asService("gmail_connections", {
+        method: "GET",
+        params,
+        prefer: "return=minimal",
+      }),
     );
+  async function write(
+    table: "gmail_connections" | "schedules",
+    method: "POST" | "PATCH" | "DELETE",
+    params: Record<string, string>,
+    body?: object,
+  ): Promise<void> {
+    const response = await asService(table, {
+      method,
+      params,
+      body,
+      prefer: "return=minimal",
+    });
+    if (!response.ok) throw await storageError(response);
+  }
+  const accountRows = (userId: string) =>
+    read({ user_id: `eq.${userId}`, select: "id,google_email,google_sub" });
   return {
     async list(userId, accessToken) {
       const result = await rows(
-        "gmail_connections",
-        {
-          user_id: `eq.${userId}`,
-          select: PUBLIC_CONNECTION_COLUMNS,
-          order: "connected_at.asc,id.asc",
-        },
-        accessToken,
-        false,
+        await asUser("gmail_connections", {
+          method: "GET",
+          params: {
+            user_id: `eq.${userId}`,
+            select: PUBLIC_CONNECTION_COLUMNS,
+            order: "connected_at.asc,id.asc",
+          },
+          accessToken,
+          prefer: "return=minimal",
+        }),
       );
       return result
         .filter((row) => row.user_id === userId)
@@ -226,16 +220,11 @@ export function createConnectionStore(config: {
     },
     async readCredential(userId, connectionId) {
       if (!isConnectionId(connectionId)) return null;
-      const [row] = await rows(
-        "gmail_connections",
-        {
-          id: `eq.${connectionId}`,
-          user_id: `eq.${userId}`,
-          select: "google_email,encrypted_refresh_token",
-        },
-        undefined,
-        true,
-      );
+      const [row] = await read({
+        id: `eq.${connectionId}`,
+        user_id: `eq.${userId}`,
+        select: "google_email,encrypted_refresh_token",
+      });
       if (!row) return null;
       if (
         typeof row.google_email !== "string" ||
@@ -248,12 +237,10 @@ export function createConnectionStore(config: {
       };
     },
     async readEncryptedTokens(userId) {
-      const result = await rows(
-        "gmail_connections",
-        { user_id: `eq.${userId}`, select: "encrypted_refresh_token" },
-        undefined,
-        true,
-      );
+      const result = await read({
+        user_id: `eq.${userId}`,
+        select: "encrypted_refresh_token",
+      });
       return result
         .map((row) => row.encrypted_refresh_token)
         .filter((token): token is string => typeof token === "string");
@@ -270,20 +257,15 @@ export function createConnectionStore(config: {
       // of the comparison. `_` in an address is a wildcard to ilike; matching
       // too much only leaves a grant unrevoked.
       const address = `google_email.ilike.${quoted(account.google_email)}`;
-      const found = await rows(
-        "gmail_connections",
-        {
-          select: "id",
-          or:
-            account.google_sub === null
-              ? `(${address})`
-              : `(google_sub.eq.${quoted(account.google_sub)},and(google_sub.is.null,${address}))`,
-          ...(exceptUserId ? { user_id: `neq.${exceptUserId}` } : {}),
-          limit: "1",
-        },
-        undefined,
-        true,
-      );
+      const found = await read({
+        select: "id",
+        or:
+          account.google_sub === null
+            ? `(${address})`
+            : `(google_sub.eq.${quoted(account.google_sub)},and(google_sub.is.null,${address}))`,
+        ...(exceptUserId ? { user_id: `neq.${exceptUserId}` } : {}),
+        limit: "1",
+      });
       return found.length > 0;
     },
     async save(connection) {
@@ -293,7 +275,7 @@ export function createConnectionStore(config: {
       // before ids were stored, so the same address claims it and the update
       // fills the id in. An address held by a row with a different id is
       // another Google account; that row keeps its token and schedules.
-      const sameAccount = (list: Record<string, unknown>[]) => {
+      const sameAccount = (list: Row[]) => {
         const byId = list.find(
           (row) => row.google_sub === connection.google_sub,
         );
@@ -309,12 +291,10 @@ export function createConnectionStore(config: {
       };
       const update = async (id: unknown) => {
         try {
-          await request(
+          await write(
             "gmail_connections",
-            { id: `eq.${String(id)}`, user_id: `eq.${connection.user_id}` },
             "PATCH",
-            undefined,
-            true,
+            { id: `eq.${String(id)}`, user_id: `eq.${connection.user_id}` },
             {
               google_sub: connection.google_sub,
               google_email: connection.google_email,
@@ -343,14 +323,7 @@ export function createConnectionStore(config: {
       if (existing.length >= MAX_GMAIL_CONNECTIONS)
         throw new ConnectionLimitError();
       try {
-        await request(
-          "gmail_connections",
-          {},
-          "POST",
-          undefined,
-          true,
-          connection,
-        );
+        await write("gmail_connections", "POST", {}, connection);
       } catch (error) {
         // Two consents for the same new account can both miss the lookup
         // above. The unique index lets one insert through and answers the
@@ -368,23 +341,18 @@ export function createConnectionStore(config: {
       }
     },
     async pauseSchedules(userId, connectionId) {
-      await request(
+      await write(
         "schedules",
-        { user_id: `eq.${userId}`, gmail_connection_id: `eq.${connectionId}` },
         "PATCH",
-        undefined,
-        true,
+        { user_id: `eq.${userId}`, gmail_connection_id: `eq.${connectionId}` },
         { status: "paused", updated_at: new Date().toISOString() },
       );
     },
     async delete(userId, connectionId) {
-      await request(
-        "gmail_connections",
-        { id: `eq.${connectionId}`, user_id: `eq.${userId}` },
-        "DELETE",
-        undefined,
-        true,
-      );
+      await write("gmail_connections", "DELETE", {
+        id: `eq.${connectionId}`,
+        user_id: `eq.${userId}`,
+      });
     },
   };
 }

@@ -1,6 +1,7 @@
 import "server-only";
 import { createAnalyticsStore } from "./analytics-store";
 import { readSession } from "./auth-flow";
+import { createPostgrest } from "./postgrest";
 import { reportFailure } from "./report-error";
 import { createSupabaseAuth } from "./supabase-auth";
 
@@ -14,8 +15,6 @@ export type AdminMetrics = {
   attempted_last_hour: number;
   failure_rate_last_hour: number;
 };
-
-const ADMIN_METRICS_TIMEOUT_MS = 10_000;
 
 type AdminEnvironment = Record<string, string | undefined>;
 
@@ -203,19 +202,11 @@ export async function loadAdminMetrics(
   }).getUser(session.accessToken);
   if (!user || !admins.has(user.email.trim().toLowerCase())) return null;
 
-  const response = await fetcher(
-    `${new URL(supabaseUrl).origin}/rest/v1/rpc/get_admin_metrics`,
-    {
-      method: "POST",
-      headers: {
-        apikey: secretKey,
-        "content-type": "application/json",
-      },
-      body: "{}",
-      cache: "no-store",
-      signal: AbortSignal.timeout(ADMIN_METRICS_TIMEOUT_MS),
-    },
-  );
+  const response = await createPostgrest({
+    url: new URL(supabaseUrl).origin,
+    apiKey: secretKey,
+    fetcher,
+  })("rpc/get_admin_metrics", { method: "POST", body: {} });
   if (!response.ok) throw new Error("Admin metrics are unavailable");
   return validMetrics(await response.json());
 }
